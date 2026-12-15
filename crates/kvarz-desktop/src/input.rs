@@ -256,6 +256,14 @@ impl Pads {
         last
     }
 
+    /// Nazwy podłączonych kontrolerów (do pokazania w ustawieniach).
+    pub fn names(&self) -> Vec<String> {
+        self.gilrs
+            .as_ref()
+            .map(|g| g.gamepads().map(|(_, p)| p.name().to_owned()).collect())
+            .unwrap_or_default()
+    }
+
     /// Łączny stan wszystkich podłączonych kontrolerów (po `poll`).
     pub fn read(&self, map: &PadMap) -> u16 {
         let mut keys = 0;

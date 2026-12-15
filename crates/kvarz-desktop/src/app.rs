@@ -438,15 +438,22 @@ impl App {
             }
         });
         self.tab_held = tab;
-        // Przypisywanie przycisku pada: czekamy na wciśnięcie na padzie. Przy działającej grze
-        // zgłasza je wątek emulacji, bez gry – własna, tymczasowa instancja `Pads`.
+        // Okno Controls trzyma własny odczyt pada: pokazuje nazwy podłączonych kontrolerów
+        // i – gdy nie działa gra – łapie przycisk przy przypisywaniu (z grą robi to wątek emulacji).
+        let polled = if self.win.help {
+            self.learn_pads.get_or_insert_with(input::Pads::new).poll()
+        } else {
+            self.learn_pads = None;
+            self.pad_rebinding = None;
+            None
+        };
         if let Some(action) = self.pad_rebinding {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.pad_rebinding = None;
             } else {
                 let pressed = match &self.emu {
                     Some(e) => input::PadButton::from_code(e.shared.pad_last.swap(0, Relaxed)),
-                    None => self.learn_pads.get_or_insert_with(input::Pads::new).poll(),
+                    None => polled,
                 };
                 if let Some(b) = pressed {
                     let other = self.cfg.pad.set(action, b);
@@ -462,9 +469,6 @@ impl App {
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
-            }
-            if self.pad_rebinding.is_none() {
-                self.learn_pads = None; // nie trzymamy otwartego kontrolera bez potrzeby
             }
         }
         // Podczas przypisywania klawisza (Ustawienia → Controls) gra i skróty są wyciszone:
@@ -2308,6 +2312,16 @@ impl App {
             }
         });
         ui.add_space(6.0);
+        let names = self
+            .learn_pads
+            .as_ref()
+            .map(|p| p.names())
+            .unwrap_or_default();
+        ui.label(
+            RichText::new(pad_status(&names))
+                .small()
+                .color(if names.is_empty() { MUTED } else { theme::TEXT }),
+        );
         ui.label(
             RichText::new(t(
                 "Gamepad: the second column is for your pad. Click it, then press the new button on the pad. The left stick always acts as the D-pad.",
@@ -2755,6 +2769,15 @@ fn screenshot_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
+/// Linia stanu pada w oknie Controls: nazwy wykrytych kontrolerów albo podpowiedź, że nic nie widać.
+fn pad_status(names: &[String]) -> String {
+    if names.is_empty() {
+        t("No gamepad detected – connect one and it shows up here").to_owned()
+    } else {
+        tf("Detected: {0}", &[&names.join(", ")])
+    }
+}
+
 fn format_age(when: SystemTime) -> String {
     match SystemTime::now().duration_since(when) {
         Ok(d) if d.as_secs() < 60 => t("just now").into(),
@@ -2804,6 +2827,13 @@ fn clip(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pad_status_lists_names_or_hints() {
+        assert!(pad_status(&[]).contains("No gamepad"));
+        let two = ["Xbox Controller".to_owned(), "DualSense".to_owned()];
+        assert_eq!(pad_status(&two), "Detected: Xbox Controller, DualSense");
+    }
+
     use super::*;
 
     #[test]
