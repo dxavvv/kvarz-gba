@@ -1,0 +1,768 @@
+//! Kartridż: ROM, pamięć zapisu (SRAM, Flash 64/128 KiB, EEPROM 512 B/8 KiB) i opcjonalny RTC.
+
+use crate::rtc::{Clock, Rtc};
+use crate::savefile::{self, SaveFormat};
+use crate::state::{Snapshot, StateReader, StateWriter};
+
+/// Rodzaj pamięci zapisu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveKind {
+    None,
+    Sram,
+    Flash64,
+    Flash128,
+    Eeprom,
+}
+
+impl SaveKind {
+    /// Wykrywa typ po znacznikach, które SDK Nintendo wkleja do ROM-u
+    /// (`SRAM_V113`, `FLASH1M_V103`, `EEPROM_V124`…).
+    pub fn detect(rom: &[u8]) -> SaveKind {
+        let has = |needle: &[u8]| rom.windows(needle.len()).any(|w| w == needle);
+        if has(b"FLASH1M_V") {
+            SaveKind::Flash128
+        } else if has(b"FLASH512_V") || has(b"FLASH_V") {
+            SaveKind::Flash64
+        } else if has(b"EEPROM_V") {
+            SaveKind::Eeprom
+        } else if has(b"SRAM_V") || has(b"SRAM_F_V") {
+            SaveKind::Sram
+        } else {
+            SaveKind::None
+        }
+    }
+}
+
+pub struct Cartridge {
+    pub rom: Vec<u8>,
+    backup: Backup,
+    dirty: bool,
+    /// Zegarem kartridża (GPIO) – tylko gry z biblioteką `SIIRTC_V` (Pokémon R/S/E, Boktai…).
+    rtc: Option<Rtc>,
+    rom_crc: u32,
+    /// ROM nie miał znacznika SDK z typem pamięci – typ może zostać odgadnięty z pliku zapisu.
+    kind_guessable: bool,
+}
+
+/// Co ustalono przy wczytywaniu pliku zapisu (do pokazania użytkownikowi).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SaveLoad {
+    pub format: SaveFormat,
+    /// Typ pamięci użyty po wczytaniu.
+    pub kind: SaveKind,
+    /// Typ odgadnięto z rozmiaru pliku (ROM nie miał znacznika).
+    pub kind_guessed: bool,
+}
+
+/// Dane z nagłówka ROM-u (GBATEK: GBA Cartridge Header, 0xA0–0xBD).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RomInfo {
+    pub title: String,
+    pub game_code: String,
+    pub maker_code: String,
+    pub version: u8,
+    pub size: usize,
+    pub save: SaveKind,
+    pub has_rtc: bool,
+    /// Czy suma kontrolna nagłówka (0xBD) się zgadza.
+    pub header_ok: bool,
+}
+
+enum Backup {
+    Sram(Vec<u8>),
+    Flash(Flash),
+    Eeprom(Eeprom),
+}
+
+impl Cartridge {
+    pub fn new(rom: Vec<u8>) -> Self {
+        let kind = SaveKind::detect(&rom);
+        let mut cart = Self::with_save_kind(rom, kind);
+        cart.kind_guessable = kind == SaveKind::None;
+        cart
+    }
+
+    pub fn with_save_kind(rom: Vec<u8>, kind: SaveKind) -> Self {
+        let backup = Self::backup_for(kind);
+        let has_rtc = rom.windows(8).any(|w| w == b"SIIRTC_V");
+        let rom_crc = crate::state::crc32(&rom);
+        Self {
+            rom,
+            backup,
+            dirty: false,
+            rtc: has_rtc.then(Rtc::new),
+            rom_crc,
+            kind_guessable: false,
+        }
+    }
+
+    fn backup_for(kind: SaveKind) -> Backup {
+        match kind {
+            // Brak znacznika: dajemy SRAM – nic nie kosztuje, a część homebrew z niego korzysta.
+            SaveKind::None | SaveKind::Sram => Backup::Sram(vec![0xFF; 0x8000]),
+            SaveKind::Flash64 => Backup::Flash(Flash::new(0x1_0000, 0x32, 0x1B)),
+            SaveKind::Flash128 => Backup::Flash(Flash::new(0x2_0000, 0xC2, 0x09)),
+            SaveKind::Eeprom => Backup::Eeprom(Eeprom::new()),
+        }
+    }
+
+    // ---- RTC (GPIO) ---------------------------------------------------------------
+
+    /// Suma kontrolna ROM-u – identyfikuje grę w plikach save states.
+    pub fn rom_crc(&self) -> u32 {
+        self.rom_crc
+    }
+
+    /// Odczytuje nagłówek ROM-u; dla pliku krótszego niż nagłówek pola są puste.
+    pub fn info(&self) -> RomInfo {
+        let text = |a: usize, b: usize| {
+            let bytes = self.rom.get(a..b).unwrap_or(&[]);
+            let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
+            bytes[..end]
+                .iter()
+                .map(|&c| {
+                    if (0x20..0x7F).contains(&c) {
+                        c as char
+                    } else {
+                        '?'
+                    }
+                })
+                .collect::<String>()
+        };
+        // GBATEK: complement check = -(suma bajtów 0xA0..0xBC) - 0x19.
+        let header_ok = self.rom.len() > 0xBD
+            && self.rom[0xA0..0xBD]
+                .iter()
+                .fold(0x19u8, |acc, &b| acc.wrapping_add(b))
+                .wrapping_neg()
+                == self.rom[0xBD];
+        RomInfo {
+            title: text(0xA0, 0xAC),
+            game_code: text(0xAC, 0xB0),
+            maker_code: text(0xB0, 0xB2),
+            version: self.rom.get(0xBC).copied().unwrap_or(0),
+            size: self.rom.len(),
+            save: self.save_kind(),
+            has_rtc: self.has_rtc(),
+            header_ok,
+        }
+    }
+
+    pub fn has_rtc(&self) -> bool {
+        self.rtc.is_some()
+    }
+
+    /// Podłącza źródło czasu dla RTC (bez niego zegar stoi na 2001-01-01 00:00:00).
+    pub fn set_rtc_clock(&mut self, clock: Clock) {
+        if let Some(r) = &mut self.rtc {
+            r.set_clock(clock);
+        }
+    }
+
+    /// Odczyt portu GPIO spod `offset` (0xC4..=0xC9 w ROM-ie); `None` = zwykły odczyt ROM-u.
+    pub fn gpio_read(&self, offset: u32) -> Option<u16> {
+        let rtc = self.rtc.as_ref()?;
+        ((0xC4..=0xC9).contains(&offset) && rtc.readable()).then(|| rtc.read(offset))
+    }
+
+    pub fn gpio_write(&mut self, offset: u32, value: u16) {
+        if let Some(rtc) = &mut self.rtc
+            && (0xC4..=0xC9).contains(&offset)
+        {
+            rtc.write(offset, value);
+        }
+    }
+
+    pub fn save_kind(&self) -> SaveKind {
+        match &self.backup {
+            Backup::Sram(_) => SaveKind::Sram,
+            Backup::Flash(f) if f.data.len() > 0x1_0000 => SaveKind::Flash128,
+            Backup::Flash(_) => SaveKind::Flash64,
+            Backup::Eeprom(_) => SaveKind::Eeprom,
+        }
+    }
+
+    pub fn has_eeprom(&self) -> bool {
+        matches!(self.backup, Backup::Eeprom(_))
+    }
+
+    /// Bajty do zapisania na dysku (`None`, gdy gra nie ma pamięci zapisu).
+    pub fn save_data(&self) -> Option<&[u8]> {
+        match &self.backup {
+            Backup::Sram(d) => Some(d),
+            Backup::Flash(f) => Some(&f.data),
+            Backup::Eeprom(e) => Some(e.data()),
+        }
+    }
+
+    /// Wczytuje zapis z pliku w dowolnym z popularnych formatów (surowy `.sav`/`.srm` z mGBA, VBA,
+    /// flashcartów, plik No$GBA, `.dsv` DeSmuME – zob. [`crate::savefile`]). Rozmiar jest
+    /// dopasowywany do układu gry; gdy ROM nie ma znacznika typu pamięci, typ wynika z rozmiaru pliku.
+    pub fn load_save(&mut self, bytes: &[u8]) -> SaveLoad {
+        let parsed = savefile::parse_container(bytes);
+        let mut guessed = false;
+        if self.kind_guessable
+            && let Some(kind) = savefile::guess_kind(parsed.payload.len())
+            && kind != self.save_kind()
+        {
+            self.backup = Self::backup_for(kind);
+            guessed = true;
+        }
+        let data = savefile::fit(&parsed.payload, self.save_kind());
+        match &mut self.backup {
+            Backup::Sram(d) => d.copy_from_slice(&data),
+            Backup::Flash(f) => f.data.copy_from_slice(&data),
+            Backup::Eeprom(e) => e.load(&data),
+        }
+        self.dirty = false;
+        SaveLoad {
+            format: parsed.format,
+            kind: self.save_kind(),
+            kind_guessed: guessed,
+        }
+    }
+
+    /// `true`, jeśli zapis zmienił się od ostatniego wywołania (kasuje flagę).
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    // ---- ROM -----------------------------------------------------------------
+
+    /// Odczyt słowa z ROM-u (adres wyrównany); poza ROM-em magistrala oddaje licznik adresu.
+    #[inline]
+    pub fn rom_read32(&self, offset: u32) -> u32 {
+        let i = (offset & 0x01FF_FFFC) as usize;
+        match self.rom.get(i..i + 4) {
+            Some(b) => u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            None => self.rom_read16(offset) as u32 | (self.rom_read16(offset + 2) as u32) << 16,
+        }
+    }
+
+    /// Odczyt 16 bitów z ROM. Poza obrazem magistrala „wisi" i zwraca adres/2.
+    #[inline]
+    pub fn rom_read16(&self, offset: u32) -> u16 {
+        let i = (offset & 0x01FF_FFFE) as usize;
+        match self.rom.get(i..i + 2) {
+            Some(b) => u16::from_le_bytes([b[0], b[1]]),
+            None => (offset >> 1) as u16,
+        }
+    }
+
+    #[inline]
+    pub fn rom_read8(&self, offset: u32) -> u8 {
+        (self.rom_read16(offset & !1) >> ((offset & 1) * 8)) as u8
+    }
+
+    // ---- backup (SRAM/Flash, szyna 8-bitowa 0x0E000000) -----------------------
+
+    pub fn backup_read8(&mut self, addr: u32) -> u8 {
+        match &mut self.backup {
+            Backup::Sram(d) => d[(addr & 0x7FFF) as usize],
+            Backup::Flash(f) => f.read(addr & 0xFFFF),
+            _ => 0xFF,
+        }
+    }
+
+    pub fn backup_write8(&mut self, addr: u32, value: u8) {
+        match &mut self.backup {
+            Backup::Sram(d) => {
+                let i = (addr & 0x7FFF) as usize;
+                if d[i] != value {
+                    d[i] = value;
+                    self.dirty = true;
+                }
+            }
+            Backup::Flash(f) => {
+                if f.write(addr & 0xFFFF, value) {
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- EEPROM (szyna szeregowa przez DMA3) ------------------------------------
+
+    /// Informacja dla EEPROM-u o długości transferu DMA – pozwala rozpoznać
+    /// rozmiar układu (6- lub 14-bitowy adres) przy pierwszym dostępie.
+    pub fn eeprom_dma_hint(&mut self, count: u32) {
+        if let Backup::Eeprom(e) = &mut self.backup {
+            e.dma_hint(count);
+        }
+    }
+
+    pub fn eeprom_read(&mut self) -> u16 {
+        match &mut self.backup {
+            Backup::Eeprom(e) => e.read_bit(),
+            _ => 1,
+        }
+    }
+
+    pub fn eeprom_write(&mut self, value: u16) {
+        if let Backup::Eeprom(e) = &mut self.backup
+            && e.write_bit(value & 1 != 0)
+        {
+            self.dirty = true;
+        }
+    }
+}
+
+// ---- Flash ---------------------------------------------------------------------
+
+/// Układ Flash z maszyną stanów komend (AA/55/komenda), emulowany bez opóźnień
+/// (kasowanie i zapis kończą się natychmiast).
+struct Flash {
+    data: Vec<u8>,
+    state: u8,
+    id_mode: bool,
+    erase_armed: bool,
+    write_next: bool,
+    bank_next: bool,
+    bank: usize,
+    manufacturer: u8,
+    device: u8,
+}
+
+impl Flash {
+    fn new(size: usize, manufacturer: u8, device: u8) -> Self {
+        Self {
+            data: vec![0xFF; size],
+            state: 0,
+            id_mode: false,
+            erase_armed: false,
+            write_next: false,
+            bank_next: false,
+            bank: 0,
+            manufacturer,
+            device,
+        }
+    }
+
+    fn index(&self, addr: u32) -> usize {
+        (self.bank * 0x1_0000 + addr as usize) % self.data.len()
+    }
+
+    fn read(&mut self, addr: u32) -> u8 {
+        if self.id_mode && addr < 2 {
+            return if addr == 0 {
+                self.manufacturer
+            } else {
+                self.device
+            };
+        }
+        self.data[self.index(addr)]
+    }
+
+    /// Zwraca `true`, jeśli zawartość układu się zmieniła.
+    fn write(&mut self, addr: u32, value: u8) -> bool {
+        if self.write_next {
+            self.write_next = false;
+            let i = self.index(addr);
+            let new = self.data[i] & value; // programowanie może tylko zerować bity
+            let changed = new != self.data[i];
+            self.data[i] = new;
+            return changed;
+        }
+        if self.bank_next && addr == 0 {
+            self.bank_next = false;
+            self.bank = (value & 1) as usize % (self.data.len() / 0x1_0000);
+            return false;
+        }
+
+        match self.state {
+            0 => {
+                if addr == 0x5555 && value == 0xAA {
+                    self.state = 1;
+                } else if value == 0xF0 {
+                    self.id_mode = false;
+                }
+            }
+            1 => {
+                self.state = if addr == 0x2AAA && value == 0x55 {
+                    2
+                } else {
+                    0
+                }
+            }
+            _ => {
+                self.state = 0;
+                if addr == 0x5555 {
+                    match value {
+                        0x90 => self.id_mode = true,
+                        0xF0 => self.id_mode = false,
+                        0x80 => self.erase_armed = true,
+                        0xA0 => self.write_next = true,
+                        0xB0 if self.data.len() > 0x1_0000 => self.bank_next = true,
+                        0x10 if self.erase_armed => {
+                            self.erase_armed = false;
+                            self.data.fill(0xFF);
+                            return true;
+                        }
+                        _ => {}
+                    }
+                } else if value == 0x30 && self.erase_armed {
+                    self.erase_armed = false;
+                    let start = self.index(addr & 0xF000);
+                    self.data[start..start + 0x1000].fill(0xFF);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+// ---- EEPROM ----------------------------------------------------------------------
+
+struct Eeprom {
+    /// Pamięć w „blokach" 8-bajtowych; rozmiar 512 B (64 bloki) lub 8 KiB (1024 bloki).
+    data: Vec<u8>,
+    /// Liczba bitów adresu (6 lub 14); 0 = jeszcze nieznana.
+    addr_bits: u32,
+    /// Bity odebrane od CPU w bieżącej komendzie.
+    input: Vec<bool>,
+    /// Bity do oddania przy odczycie.
+    output: Vec<bool>,
+    out_pos: usize,
+}
+
+impl Eeprom {
+    fn new() -> Self {
+        Self {
+            data: vec![0xFF; 0x2000],
+            addr_bits: 0,
+            input: Vec::new(),
+            output: Vec::new(),
+            out_pos: 0,
+        }
+    }
+
+    fn data(&self) -> &[u8] {
+        let len = if self.addr_bits == 6 { 0x200 } else { 0x2000 };
+        &self.data[..len]
+    }
+
+    fn load(&mut self, bytes: &[u8]) {
+        if bytes.len() == 0x200 {
+            self.addr_bits = 6;
+        } else if bytes.len() >= 0x2000 {
+            self.addr_bits = 14;
+        }
+        let n = bytes.len().min(self.data.len());
+        self.data[..n].copy_from_slice(&bytes[..n]);
+    }
+
+    fn dma_hint(&mut self, count: u32) {
+        // Odczyt: 2+n+1 bitów (n=6 → 9, n=14 → 17); zapis: 2+n+64+1 (73 / 81).
+        match count {
+            9 | 73 => self.addr_bits = 6,
+            17 | 81 => self.addr_bits = 14,
+            _ => {}
+        }
+    }
+
+    fn read_bit(&mut self) -> u16 {
+        if self.out_pos < self.output.len() {
+            let b = self.output[self.out_pos];
+            self.out_pos += 1;
+            b as u16
+        } else {
+            1 // „gotowe"
+        }
+    }
+
+    /// Przyjmuje jeden bit komendy; zwraca `true`, jeśli zapisano dane.
+    fn write_bit(&mut self, bit: bool) -> bool {
+        self.input.push(bit);
+        let bits = (if self.addr_bits == 0 {
+            6
+        } else {
+            self.addr_bits
+        }) as usize;
+        if self.input.len() < 2 {
+            return false;
+        }
+        let read = self.input[0] && self.input[1];
+        let write = self.input[0] && !self.input[1];
+        let read_len = 2 + bits + 1;
+        let write_len = 2 + bits + 64 + 1;
+
+        if read && self.input.len() == read_len {
+            let block = self.block_index(bits);
+            self.output.clear();
+            self.output.extend([false; 4]); // 4 bity pustych na początku odpowiedzi
+            for byte in 0..8 {
+                for bit in (0..8).rev() {
+                    self.output
+                        .push(self.data[block * 8 + byte] >> bit & 1 != 0);
+                }
+            }
+            self.out_pos = 0;
+            self.input.clear();
+        } else if write && self.input.len() == write_len {
+            let block = self.block_index(bits);
+            for byte in 0..8 {
+                let mut v = 0u8;
+                for bit in 0..8 {
+                    v = v << 1 | self.input[2 + bits + byte * 8 + bit] as u8;
+                }
+                self.data[block * 8 + byte] = v;
+            }
+            self.input.clear();
+            self.output.clear();
+            return true;
+        } else if !read && !write {
+            self.input.clear();
+        }
+        false
+    }
+
+    fn block_index(&self, bits: usize) -> usize {
+        let mut a = 0usize;
+        for i in 0..bits {
+            a = a << 1 | self.input[2 + i] as usize;
+        }
+        a & (self.data.len() / 8 - 1)
+    }
+}
+
+fn pack_bits(bits: &[bool]) -> Vec<u8> {
+    let mut out = vec![0u8; bits.len().div_ceil(8)];
+    for (i, &b) in bits.iter().enumerate() {
+        out[i / 8] |= (b as u8) << (i % 8);
+    }
+    out
+}
+
+fn unpack_bits(bytes: &[u8], len: usize) -> Vec<bool> {
+    (0..len)
+        .map(|i| bytes.get(i / 8).is_some_and(|b| b >> (i % 8) & 1 != 0))
+        .collect()
+}
+
+impl Snapshot for Cartridge {
+    /// ROM nie jest zapisywany (pochodzi z pliku); zapisujemy zawartość pamięci zapisu i RTC.
+    fn save(&self, w: &mut StateWriter) {
+        match &self.backup {
+            Backup::Sram(d) => {
+                w.u8(0);
+                w.bytes(d);
+            }
+            Backup::Flash(f) => {
+                w.u8(1);
+                w.bytes(&f.data);
+                w.u8(f.state);
+                w.bool(f.id_mode);
+                w.bool(f.erase_armed);
+                w.bool(f.write_next);
+                w.bool(f.bank_next);
+                w.u8(f.bank as u8);
+            }
+            Backup::Eeprom(e) => {
+                w.u8(2);
+                w.bytes(&e.data);
+                w.u8(e.addr_bits as u8);
+                w.u32(e.input.len() as u32);
+                w.vec(&pack_bits(&e.input));
+                w.u32(e.output.len() as u32);
+                w.vec(&pack_bits(&e.output));
+                w.u32(e.out_pos as u32);
+            }
+        }
+        w.bool(self.rtc.is_some());
+        if let Some(rtc) = &self.rtc {
+            rtc.save(w);
+        }
+    }
+
+    fn load(&mut self, r: &mut StateReader) {
+        let tag = r.u8();
+        match (&mut self.backup, tag) {
+            (Backup::Sram(d), 0) => r.bytes_into(d),
+            (Backup::Flash(f), 1) => {
+                r.bytes_into(&mut f.data);
+                f.state = r.u8();
+                f.id_mode = r.bool();
+                f.erase_armed = r.bool();
+                f.write_next = r.bool();
+                f.bank_next = r.bool();
+                f.bank = r.u8() as usize % (f.data.len() / 0x1_0000);
+            }
+            (Backup::Eeprom(e), 2) => {
+                r.bytes_into(&mut e.data);
+                e.addr_bits = r.u8() as u32;
+                let n = r.u32() as usize;
+                e.input = unpack_bits(&r.vec(), n.min(256));
+                let n = r.u32() as usize;
+                e.output = unpack_bits(&r.vec(), n.min(256));
+                e.out_pos = r.u32() as usize;
+            }
+            _ => r.fail(), // stan z innym typem pamięci zapisu niż ma ta gra
+        }
+        let had_rtc = r.bool();
+        match (&mut self.rtc, had_rtc) {
+            (Some(rtc), true) => rtc.load(r),
+            (None, false) => {}
+            _ => r.fail(),
+        }
+        self.dirty = true; // zawartość zapisu mogła się zmienić – niech frontend ją zapisze
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_save_accepts_padded_and_rtc_suffixed_files() {
+        // SRAM z dopiskiem RTC (mGBA: 32 KiB + 16 B) i z dopełnieniem do 128 KiB (wypalarki).
+        for len in [0x8010usize, 0x2_0000] {
+            let mut c = Cartridge::with_save_kind(vec![0; 4], SaveKind::Sram);
+            let file: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let info = c.load_save(&file);
+            assert_eq!(info.format, SaveFormat::Raw);
+            assert!(!info.kind_guessed);
+            assert_eq!(c.save_data().unwrap(), &file[..0x8000]);
+        }
+    }
+
+    #[test]
+    fn load_save_unwraps_nocash_and_dsv_containers() {
+        let mut nocash = vec![0u8; 0x50];
+        nocash[..31].copy_from_slice(b"NocashGbaBackupMediaSavDataFile");
+        nocash[0x1F] = 0x1A;
+        nocash[0x48..0x4C].copy_from_slice(&0x8000u32.to_le_bytes());
+        nocash[0x4C..0x50].copy_from_slice(&0x50u32.to_le_bytes());
+        nocash.extend((0..0x8000).map(|i| (i % 199) as u8));
+        let mut c = Cartridge::with_save_kind(vec![0; 4], SaveKind::Sram);
+        assert_eq!(c.load_save(&nocash).format, SaveFormat::NoCash);
+        assert_eq!(c.save_data().unwrap()[..4], [0, 1, 2, 3]);
+
+        let mut dsv = vec![0x11u8; 0x8000];
+        dsv.extend_from_slice(b"|<--Snip above here to create a raw sav by excluding this DeSmuME savedata footer:\0\0|-DESMUME SAVE-|");
+        let mut c = Cartridge::with_save_kind(vec![0; 4], SaveKind::Sram);
+        assert_eq!(c.load_save(&dsv).format, SaveFormat::DeSmuMe);
+        assert!(c.save_data().unwrap().iter().all(|&b| b == 0x11));
+    }
+
+    #[test]
+    fn rom_without_marker_adopts_the_save_type_from_file_size() {
+        // ROM bez znacznika SDK: 128 KiB w pliku oznacza Flash 1M, 512 B – EEPROM 4 Kbit.
+        let mut c = Cartridge::new(vec![0; 64]);
+        let info = c.load_save(&vec![0x42; 0x2_0000]);
+        assert!(info.kind_guessed);
+        assert_eq!(c.save_kind(), SaveKind::Flash128);
+        let mut c = Cartridge::new(vec![0; 64]);
+        c.load_save(&[1; 0x200]);
+        assert_eq!(c.save_kind(), SaveKind::Eeprom);
+        assert_eq!(c.save_data().unwrap().len(), 0x200);
+        // ROM ze znacznikiem nie zmienia typu pod wpływem rozmiaru pliku.
+        let mut c = Cartridge::new(b"xxxxSRAM_V113xxxx".to_vec());
+        let info = c.load_save(&vec![0; 0x2_0000]);
+        assert!(!info.kind_guessed);
+        assert_eq!(c.save_kind(), SaveKind::Sram);
+    }
+
+    #[test]
+    fn detect_save_type_from_sdk_strings() {
+        assert_eq!(SaveKind::detect(b"xxFLASH1M_V103yy"), SaveKind::Flash128);
+        assert_eq!(SaveKind::detect(b"..FLASH512_V131.."), SaveKind::Flash64);
+        assert_eq!(SaveKind::detect(b"EEPROM_V124"), SaveKind::Eeprom);
+        assert_eq!(SaveKind::detect(b"SRAM_V113"), SaveKind::Sram);
+        assert_eq!(SaveKind::detect(b"nothing here"), SaveKind::None);
+    }
+
+    #[test]
+    fn rom_reads_past_end_are_open_bus() {
+        let c = Cartridge::new(vec![0x34, 0x12]);
+        assert_eq!(c.rom_read16(0), 0x1234);
+        assert_eq!(c.rom_read16(0x100), 0x0080);
+        assert_eq!(c.rom_read8(1), 0x12);
+    }
+
+    #[test]
+    fn sram_roundtrip_and_dirty_flag() {
+        let mut c = Cartridge::with_save_kind(vec![0; 4], SaveKind::Sram);
+        c.backup_write8(0x0E00_0010, 0x42);
+        assert_eq!(c.backup_read8(0x0E00_0010), 0x42);
+        assert!(c.take_dirty());
+        assert!(!c.take_dirty());
+        assert_eq!(c.save_data().unwrap()[0x10], 0x42);
+    }
+
+    fn flash_cmd(c: &mut Cartridge, cmd: u8) {
+        c.backup_write8(0x5555, 0xAA);
+        c.backup_write8(0x2AAA, 0x55);
+        c.backup_write8(0x5555, cmd);
+    }
+
+    #[test]
+    fn flash_id_program_and_erase() {
+        let mut c = Cartridge::with_save_kind(vec![0; 4], SaveKind::Flash128);
+        flash_cmd(&mut c, 0x90);
+        assert_eq!((c.backup_read8(0), c.backup_read8(1)), (0xC2, 0x09));
+        flash_cmd(&mut c, 0xF0);
+        assert_eq!(c.backup_read8(0), 0xFF);
+
+        flash_cmd(&mut c, 0xA0);
+        c.backup_write8(0x1234, 0x5A);
+        assert_eq!(c.backup_read8(0x1234), 0x5A);
+
+        flash_cmd(&mut c, 0x80);
+        c.backup_write8(0x5555, 0xAA);
+        c.backup_write8(0x2AAA, 0x55);
+        c.backup_write8(0x1000, 0x30); // kasowanie sektora 0x1000..0x1FFF
+        assert_eq!(c.backup_read8(0x1234), 0xFF);
+    }
+
+    #[test]
+    fn flash_bank_switching() {
+        let mut c = Cartridge::with_save_kind(vec![0; 4], SaveKind::Flash128);
+        flash_cmd(&mut c, 0xB0);
+        c.backup_write8(0, 1);
+        flash_cmd(&mut c, 0xA0);
+        c.backup_write8(0x10, 0x11);
+        flash_cmd(&mut c, 0xB0);
+        c.backup_write8(0, 0);
+        assert_eq!(c.backup_read8(0x10), 0xFF);
+        assert_eq!(c.save_data().unwrap()[0x1_0010], 0x11);
+    }
+
+    fn eeprom_send(c: &mut Cartridge, bits: &[bool]) {
+        for &b in bits {
+            c.eeprom_write(b as u16);
+        }
+    }
+
+    #[test]
+    fn eeprom_write_then_read_block() {
+        let mut c = Cartridge::with_save_kind(vec![0; 4], SaveKind::Eeprom);
+        c.eeprom_dma_hint(73);
+        // zapis bloku 3: 1,0, adres(6), 64 bitów danych, 0
+        let mut cmd = vec![true, false];
+        cmd.extend((0..6).rev().map(|i| (3 >> i) & 1 != 0));
+        for byte in [1u8, 2, 3, 4, 5, 6, 7, 8] {
+            cmd.extend((0..8).rev().map(|i| (byte >> i) & 1 != 0));
+        }
+        cmd.push(false);
+        eeprom_send(&mut c, &cmd);
+        assert!(c.take_dirty());
+
+        // odczyt: 1,1, adres(6), 0 → odpowiedź: 4 puste bity + 64 bity danych
+        let mut req = vec![true, true];
+        req.extend((0..6).rev().map(|i| (3 >> i) & 1 != 0));
+        req.push(false);
+        eeprom_send(&mut c, &req);
+        for _ in 0..4 {
+            assert_eq!(c.eeprom_read(), 0);
+        }
+        let mut got = [0u8; 8];
+        for byte in got.iter_mut() {
+            for _ in 0..8 {
+                *byte = *byte << 1 | c.eeprom_read() as u8;
+            }
+        }
+        assert_eq!(got, [1, 2, 3, 4, 5, 6, 7, 8]);
+    }
+}
