@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kvarz — a Game Boy Advance emulator in safe Rust</title>
+<meta name="description" content="Kvarz is a clean, fast Game Boy Advance emulator written in safe Rust: sharp pixel scaling, rewind, recording with optional microphone, save-file import from other emulators.">
+<meta property="og:title" content="Kvarz — a Game Boy Advance emulator in safe Rust">
+<meta property="og:description" content="Sharp scaling, rewind, recording with optional mic, and saves from other emulators. Free and open source.">
+<meta property="og:image" content="assets/social-preview.png">
+<meta name="theme-color" content="#0e111a">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="nav">
+  <a class="brand" href="#top"><img src="assets/logo.svg" alt="" width="28" height="28"><span>Kvarz</span></a>
+  <nav>
+    <a href="#features">Features</a>
+    <a href="#screens">Screenshots</a>
+    <a href="#accuracy">Accuracy</a>
+    <a href="#download">Download</a>
+    <a class="gh" data-repo-link href="https://github.com/__REPO__">GitHub</a>
+  </nav>
+</header>
+
+<main id="top">
+  <section class="hero">
+    <div class="glow" aria-hidden="true"></div>
+    <img class="hero-logo" src="assets/logo.svg" alt="Kvarz crystal logo" width="120" height="120">
+    <h1>KVARZ</h1>
+    <p class="tagline">A clean, fast <strong>Game Boy Advance</strong> emulator written in 100&nbsp;% safe Rust.</p>
+    <div class="cta">
+      <a class="btn primary" id="dl-win" href="https://github.com/__REPO__/releases/latest/download/kvarz-windows-x86_64.zip">Download for Windows</a>
+      <a class="btn" href="#download">Linux · macOS · build from source</a>
+    </div>
+    <p class="meta"><span id="version">Free &amp; open source</span> · GPL-3.0 · no ads, no tracking, no installer</p>
+    <img class="hero-shot" src="assets/game-tests.png" alt="Kvarz running a test ROM next to its side panel" width="1600" height="938">
+    <p class="note">Screenshots use freely licensed homebrew test ROMs. Kvarz does not include, and will never ship, commercial games or the console BIOS.</p>
+  </section>
+
+  <section id="features" class="section">
+    <h2>Everything you need, nothing you don't</h2>
+    <div class="grid">
+      <article class="card"><h3>Sharp, never blurry</h3><p>Pixels are scaled by whole multiples and only the fractional remainder is smoothed, so the picture stays crisp at any window size. Original 3:2 proportions always, with an optional blurred "ambient" fill instead of black bars.</p></article>
+      <article class="card"><h3>Record with your voice</h3><p>One click (or <kbd>F8</kbd>) records gameplay to a standard AVI — MJPEG video plus PCM audio, no ffmpeg required. The microphone is <em>muted by default</em>; click the mic button (<kbd>F7</kbd>) to mix your voice in, with a live level meter.</p></article>
+      <article class="card"><h3>Rewind &amp; turbo</h3><p>Hold <kbd>R</kbd> to rewind about 40 seconds. Turbo ×2…×16 or uncapped, with frame pacing driven by an exact clock so games run at 59.7&nbsp;FPS, not "about 60".</p></article>
+      <article class="card"><h3>Saves from other emulators</h3><p>Drop in battery saves from mGBA, VBA, No$GBA, DeSmuME, RetroArch or flashcarts — padded files, RTC trailers, containers and all. Save type is detected from the ROM, or guessed from file size for homebrew.</p></article>
+      <article class="card"><h3>Save states &amp; cheats</h3><p>Nine slots with thumbnails, CRC-checked so a wrong-game or corrupted state is rejected safely. GameShark / Action Replay raw codes are supported.</p></article>
+      <article class="card"><h3>Built to be read</h3><p>The emulation core has zero <code>unsafe</code> (enforced by the compiler), no platform dependencies, and every module is documented against the GBATEK reference (source comments are in Polish).</p></article>
+    </div>
+  </section>
+
+  <section id="screens" class="section">
+    <h2>Screenshots</h2>
+    <div class="shots">
+      <figure><img loading="lazy" src="assets/ui-welcome.png" alt="Start screen with recent games"><figcaption>Start screen: drag a <code>.gba</code> or <code>.zip</code> onto the window.</figcaption></figure>
+      <figure><img loading="lazy" src="assets/ui-mic.png" alt="Microphone enabled with level meter"><figcaption>Recording panel with the microphone armed.</figcaption></figure>
+      <figure><img loading="lazy" src="assets/ui-settings.png" alt="Settings window"><figcaption>Settings: scaling, ambient fill, LCD colour correction.</figcaption></figure>
+      <figure><img loading="lazy" src="assets/ui-debug.png" alt="CPU register and VRAM tile viewer"><figcaption>Built-in CPU registers and VRAM tile viewer.</figcaption></figure>
+      <figure><img loading="lazy" src="assets/ui-fullscreen.png" alt="Fullscreen with floating control bar"><figcaption>Fullscreen with a floating bar that appears when you move the mouse.</figcaption></figure>
+      <figure><img loading="lazy" src="assets/ui-help.png" alt="Keyboard shortcut help"><figcaption>Every shortcut, one keypress away.</figcaption></figure>
+      <figure><img loading="lazy" src="assets/ui-tools.png" alt="Palette and layer inspector windows"><figcaption>Palette and layer inspectors for graphics debugging.</figcaption></figure>
+    </div>
+      </section>
+
+  <section id="accuracy" class="section">
+    <h2>Accuracy you can check</h2>
+    <p class="lead">Kvarz is tested against community test suites and real-hardware measurements — not just "games boot".</p>
+    <div class="grid two">
+      <article class="card"><h3>Conformance</h3><p>jsmolka's <em>gba-tests</em> (ARM, Thumb, memory, saves, BIOS), DenSinH's <em>FuzzARM</em> and thousands of generated ARM/Thumb cases all pass.</p></article>
+      <article class="card"><h3>Cycle timing</h3><p>nba-emu's <em>hw-test</em> (timers, IRQ and DMA latency, HALTCNT, VRAM mirrors) was measured on real hardware; Kvarz passes the large majority, including DMA burst and 128&nbsp;KiB-boundary behaviour. The PPU renders mid-scanline, so raster effects land where they should.</p></article>
+    </div>
+    <p class="note">A few of the hardest timing cases still fail — see the <a data-repo-link href="https://github.com/__REPO__#accuracy-and-known-limitations">README</a> for the honest list.</p>
+  </section>
+
+  <section id="download" class="section">
+    <h2>Download</h2>
+    <div class="grid two">
+      <article class="card">
+        <h3>Windows (x86-64)</h3>
+        <p>Unzip and run <code>kvarz.exe</code>. No installer, nothing written outside your user folders.</p>
+        <p><a class="btn primary" href="https://github.com/__REPO__/releases/latest/download/kvarz-windows-x86_64.zip">kvarz-windows-x86_64.zip</a></p>
+      </article>
+      <article class="card">
+        <h3>Linux &amp; macOS</h3>
+        <p>Prebuilt archives are attached to each release when available — or build it yourself, it is one command.</p>
+        <p><a class="btn" data-repo-link href="https://github.com/__REPO__/releases/latest">All releases</a></p>
+      </article>
+    </div>
+    <h3 class="sub">Build from source</h3>
+<pre><code>git clone https://github.com/__REPO__
+cd kvarz
+cargo run --release -p kvarz-desktop -- path/to/game.gba</code></pre>
+    <p class="note">Needs a recent stable Rust toolchain. On Linux install <code>libasound2-dev</code> and <code>libudev-dev</code> first.</p>
+  </section>
+
+  <section class="section legal">
+    <h2>About games and legality</h2>
+    <p>Kvarz is an emulator: it runs software you already own. It <strong>does not include</strong> any commercial ROMs and does not need the console BIOS (a built-in replacement written from public documentation is used). Please dump your own cartridges and respect the copyright of game makers. Kvarz is an independent project and is not affiliated with or endorsed by Nintendo. "Game Boy Advance" is a trademark of Nintendo.</p>
+  </section>
+</main>
+
+<footer>
+  <img src="assets/logo.svg" alt="" width="22" height="22">
+  <span>Kvarz — named after the quartz crystal that clocks the ARM7TDMI at 16.78&nbsp;MHz.</span>
+  <span class="dim">GPL-3.0 · © 2026 dxavvv</span>
+</footer>
+<script src="site.js"></script>
+</body>
+</html>

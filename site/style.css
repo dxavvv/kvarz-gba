@@ -1,0 +1,43 @@
+:root{--bg:#0e111a;--panel:#171b27;--raised:#1d2231;--line:#262c3d;--text:#e6edf3;--dim:#93a0b3;--accent:#3fd0c4;--accent2:#5b8cf0;--r:14px}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.65 "Segoe UI",system-ui,-apple-system,Roboto,Ubuntu,sans-serif}
+a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline}
+code,kbd,pre{font-family:ui-monospace,"Cascadia Code",Consolas,monospace}
+kbd{background:var(--raised);border:1px solid var(--line);border-bottom-width:2px;border-radius:6px;padding:0 .45em;font-size:.85em}
+code{background:var(--raised);border-radius:6px;padding:.05em .4em;font-size:.88em}
+.nav{position:sticky;top:0;z-index:10;display:flex;align-items:center;justify-content:space-between;padding:12px clamp(16px,4vw,48px);background:rgba(14,17,26,.82);backdrop-filter:blur(10px);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;color:var(--text);font-weight:600;letter-spacing:.04em}.brand:hover{text-decoration:none}
+.nav nav{display:flex;gap:clamp(12px,2.4vw,28px);font-size:.95rem}.nav nav a{color:var(--dim)}.nav nav a:hover{color:var(--text);text-decoration:none}
+.nav nav a.gh{color:var(--accent)}
+.hero{position:relative;text-align:center;padding:72px clamp(16px,4vw,48px) 40px;overflow:hidden}
+.glow{position:absolute;inset:-10% 0 auto;height:620px;background:radial-gradient(closest-side,rgba(63,208,196,.20),rgba(63,208,196,0) 70%);pointer-events:none}
+.hero>*{position:relative}
+.hero-logo{filter:drop-shadow(0 10px 30px rgba(63,208,196,.35))}
+h1{margin:.2em 0 0;font-size:clamp(3rem,9vw,5.5rem);font-weight:300;letter-spacing:.32em;padding-left:.32em}
+.tagline{font-size:clamp(1.1rem,2.4vw,1.5rem);color:var(--dim);max-width:34ch;margin:.4em auto 1.6em}.tagline strong{color:var(--text)}
+.cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.btn{display:inline-block;padding:.75em 1.4em;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--text);font-weight:600}
+.btn:hover{border-color:var(--accent);text-decoration:none}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#06211f}.btn.primary:hover{filter:brightness(1.08)}
+.meta{color:var(--dim);font-size:.9rem;margin:1.1em 0 2.4em}
+.hero-shot{width:min(1100px,100%);height:auto;border-radius:var(--r);border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.02)}
+.section{max-width:1100px;margin:0 auto;padding:64px clamp(16px,4vw,48px) 8px}
+h2{font-size:clamp(1.6rem,3.4vw,2.2rem);font-weight:500;margin:0 0 1.1em;text-align:center}
+h3{margin:.1em 0 .4em;font-size:1.1rem;font-weight:600}
+h3.sub{margin-top:1.6em}
+.lead{text-align:center;color:var(--dim);margin-top:-.6em;margin-bottom:1.6em}
+.grid{display:grid;gap:18px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+.grid.two{grid-template-columns:repeat(auto-fit,minmax(380px,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:22px 24px;transition:border-color .15s,transform .15s}
+.card:hover{border-color:rgba(63,208,196,.45);transform:translateY(-2px)}
+.card p{color:var(--dim);margin:.2em 0 0}.card h3{color:var(--text)}
+.shots{display:grid;gap:22px;grid-template-columns:repeat(auto-fit,minmax(420px,1fr))}
+figure{margin:0}figure img{width:100%;height:auto;display:block;border-radius:12px;border:1px solid var(--line)}
+figcaption{color:var(--dim);font-size:.9rem;margin-top:8px;text-align:center}
+.note{color:var(--dim);font-size:.88rem;text-align:center;max-width:70ch;margin:1.2em auto 0}
+pre{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px 20px;overflow:auto}pre code{background:none;padding:0}
+.legal p{color:var(--dim);max-width:75ch;margin:0 auto;text-align:center}
+footer{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:center;margin-top:72px;padding:28px 16px;border-top:1px solid var(--line);color:var(--dim);font-size:.9rem;text-align:center}
+.dim{opacity:.7}
+@media (max-width:560px){.shots{grid-template-columns:1fr}.grid.two{grid-template-columns:1fr}.nav nav a:not(.gh){display:none}}
