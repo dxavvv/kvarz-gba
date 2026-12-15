@@ -4,7 +4,7 @@
 //! oraz kolejkę poleceń [`Cmd`]; wątek odpowiada zdarzeniami [`Event`].
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -172,6 +172,10 @@ pub struct Shared {
     pub mic_level: AtomicU32,
     /// Wzmocnienie mikrofonu w tysięcznych (1000 = 100%).
     pub mic_gain_milli: AtomicU32,
+    /// Przypisanie przycisków pada (zmieniane z ustawień, czytane co klatkę przez wątek emulacji).
+    pub pad_map: Mutex<crate::input::PadMap>,
+    /// Ostatnio wciśnięty przycisk pada ([`input::PadButton::code`], 0 = nic) – do przypisywania w ustawieniach.
+    pub pad_last: AtomicU8,
     pub frame: Mutex<Vec<u32>>,
     pub debug: Mutex<DebugData>,
     pub ctx: eframe::egui::Context,
@@ -248,6 +252,8 @@ impl EmuHandle {
             mic_on: AtomicBool::new(false),
             mic_level: AtomicU32::new(0),
             mic_gain_milli: AtomicU32::new((initial.mic_gain * 1000.0) as u32),
+            pad_map: Mutex::new(initial.pad.clone()),
+            pad_last: AtomicU8::new(0),
             frame: Mutex::new(vec![0; WIDTH * HEIGHT]),
             debug: Mutex::new(DebugData::default()),
             ctx,
@@ -349,6 +355,10 @@ fn emulation_loop(
 
     'main: loop {
         // --- polecenia ---
+        // Zdarzenia pada przetwarzamy zawsze (także na pauzie), żeby ustawienia widziały wciśnięty przycisk.
+        if let Some(b) = pads.poll() {
+            sh.pad_last.store(b.code(), Relaxed);
+        }
         let mut step_once = false;
         while let Ok(cmd) = rx.try_recv() {
             match cmd {
@@ -461,9 +471,10 @@ fn emulation_loop(
                 emulated = 1;
             }
         } else if !paused || step_once {
+            let pads_keys = sh.pad_map.lock().map_or(0, |m| pads.read(&m));
             gba.set_keys(
                 sh.keys.load(Relaxed)
-                    | pads.read()
+                    | pads_keys
                     | crate::script::keys_at(&machine.script, frame_no),
             );
             // Turbo: kilka klatek na jeden obraz; bez limitu liczymy tyle, ile zmieści się w ~12 ms.

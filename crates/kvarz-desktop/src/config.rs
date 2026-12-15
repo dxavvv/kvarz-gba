@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::i18n::Lang;
+use crate::input::PadMap;
 use crate::keymap::Keymap;
 
 /// Maksymalna długość listy ostatnio otwieranych gier.
@@ -32,6 +33,7 @@ pub struct Config {
     pub skip_intro: bool,
     /// Przypisanie klawiszy (przyciski GBA i skróty).
     pub keymap: Keymap,
+    pub pad: PadMap,
     /// Język interfejsu (domyślnie angielski).
     pub language: Lang,
 }
@@ -54,6 +56,7 @@ impl Default for Config {
             bios: None,
             skip_intro: true,
             keymap: Keymap::default(),
+            pad: PadMap::default(),
             language: Lang::default(),
         }
     }
@@ -116,7 +119,9 @@ impl Config {
                 "bios" if !value.is_empty() => c.bios = Some(PathBuf::from(value)),
                 "language" => c.language = Lang::from_code(value).unwrap_or_default(),
                 _ => {
-                    c.keymap.parse_line(key, value);
+                    if !c.keymap.parse_line(key, value) {
+                        c.pad.parse_line(key, value);
+                    }
                 }
             }
         }
@@ -156,6 +161,7 @@ impl Config {
         }
         out += &format!("language={}\n", self.language.code());
         out += &self.keymap.to_lines();
+        out += &self.pad.to_lines();
         out
     }
 
@@ -188,6 +194,22 @@ mod tests {
         c.remember(std::path::Path::new("b.gba"));
         c.bios = Some("bios.bin".into());
         assert_eq!(Config::parse(&c.to_text()), c);
+    }
+
+    #[test]
+    fn pad_bindings_are_saved_and_restored() {
+        use crate::input::PadButton;
+        use crate::keymap::Action;
+        let mut c = Config::default();
+        assert!(!c.to_text().contains("pad_"), "defaults are not written");
+        c.pad.set(Action::A, PadButton::North);
+        let back = Config::parse(&c.to_text());
+        assert_eq!(back.pad.get(Action::A), Some(PadButton::North));
+        assert_eq!(back.pad, c.pad);
+        assert!(
+            back.keymap.is_default(),
+            "pad lines must not leak into keys"
+        );
     }
 
     #[test]

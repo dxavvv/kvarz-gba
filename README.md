@@ -41,7 +41,7 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 | 🎙 **Recording + mic** | One click or `F8` records to a standard AVI (MJPEG video + PCM audio — no ffmpeg needed). The **microphone is muted by default**; arm it with the mic button (`F7`) to mix your voice into the recording, with a live level meter. |
 | ⏪ **Rewind & turbo** | Hold `R` to rewind ~40 s. Turbo ×2…×16 or uncapped. Pacing is driven by an exact clock — 59.7 FPS, not "about 60". |
 | 💾 **Saves from other emulators** | Battery saves from mGBA, VBA/VBA-M, No$GBA, DeSmuME, RetroArch and flashcarts are recognised ([details](#save-files)). |
-| ⌨ **Remappable keys** | Every console button and shortcut can be rebound; clashes are swapped automatically. Gamepads work out of the box. |
+| ⌨ **Remappable keys** | Every console button and shortcut can be rebound; clashes are swapped automatically. Gamepads work out of the box and their buttons can be remapped too. |
 | 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. GameShark / Action Replay raw codes. |
 | 🌍 **10 languages** | English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska and Polski — switch any time from *View → Language*, *Settings*, or the start screen; the [website](https://dxavvv.github.io/kvarz-gba/) has the same switcher. |
 | 🖥 **Polished UI** | Start screen with recent games, side panel, fullscreen with a floating HUD, settings, built-in CPU / palette / VRAM-tile / layer inspectors. |
@@ -164,8 +164,8 @@ Known limitations:
 * BIOS is HLE (a real one can be supplied). Its sound-driver SWIs (0x1A–0x1E, 0x20+) are not implemented — nearly all games ship their own driver (m4a/MP2K) and don't need them. SWI cycle costs are tuned to `CpuSet`, so demos that time *other* BIOS functions will see slightly different numbers.
 * No GPIO devices apart from the RTC (no Boktai solar sensor, gyro, rumble).
 * Sprites are rendered from the current OAM/VRAM state (hardware fetches them a line earlier); windows are range compares rather than the hardware's state machine.
-* The interface is English-only for now; source comments are in Polish (they cite the relevant GBATEK sections).
-* Gamepad buttons can't be remapped yet.
+* Translations were written without native review — corrections are welcome. Source comments are in Polish (they cite the relevant GBATEK sections).
+* Gamepad buttons are remapped while a game is running (the pad is only read then); the left stick always acts as the D-pad.
 * The Windows build opens a console window alongside the GUI.
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -193,8 +193,9 @@ docs/               architecture notes
 
 ## Roadmap
 
-- [ ] Translations (the interface is English-only for now)
-- [ ] Gamepad remapping
+- [x] Translations (10 languages)
+- [x] Gamepad remapping
+- [ ] Native-speaker review of the translations
 - [ ] Link cable (SIO) over the network
 - [ ] More GPIO devices (solar sensor, gyro, rumble)
 - [ ] Hide the console window on Windows

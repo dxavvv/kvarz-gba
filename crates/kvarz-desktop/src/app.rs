@@ -16,6 +16,7 @@ use crate::config::Config;
 use crate::debug;
 use crate::emu::{self, Cmd, EmuHandle, Event, Machine};
 use crate::i18n::{self, Lang, t, tf};
+use crate::input;
 use crate::keymap::{self, Action};
 use crate::script::Step;
 use crate::theme::{self, ACCENT, ACCENT_DIM, CARD, CARD_HOVER, ERROR, MUTED, VIOLET, WARN};
@@ -109,6 +110,8 @@ pub struct App {
     tab_held: bool,
     /// Akcja, której klawisz właśnie przypisujemy (czekamy na naciśnięcie).
     rebinding: Option<Action>,
+    /// Przycisk konsoli, któremu przypisujemy przycisk pada (czekamy na wciśnięcie na padzie).
+    pad_rebinding: Option<Action>,
     ui_frames: u32,
     ui_shot: Option<(PathBuf, u32)>,
     shot_requested: bool,
@@ -165,6 +168,7 @@ impl App {
             turbo_latch: false,
             tab_held: false,
             rebinding: None,
+            pad_rebinding: None,
             ui_frames: 0,
             ui_shot: launch.ui_shot,
             shot_requested: false,
@@ -431,6 +435,27 @@ impl App {
             }
         });
         self.tab_held = tab;
+        // Przypisywanie przycisku pada: czekamy, aż wątek emulacji zgłosi wciśnięty przycisk.
+        if let Some(action) = self.pad_rebinding {
+            if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                self.pad_rebinding = None;
+            } else if let Some(e) = &self.emu {
+                if let Some(b) = input::PadButton::from_code(e.shared.pad_last.swap(0, Relaxed)) {
+                    let other = self.cfg.pad.set(action, b);
+                    if let Ok(mut m) = e.shared.pad_map.lock() {
+                        *m = self.cfg.pad.clone();
+                    }
+                    self.pad_rebinding = None;
+                    if let Some(o) = other {
+                        self.toast(tf("{0} swapped with {1}", &[&b.name(), &o.label()]));
+                    }
+                } else {
+                    ctx.request_repaint_after(Duration::from_millis(50));
+                }
+            } else {
+                self.pad_rebinding = None;
+            }
+        }
         // Podczas przypisywania klawisza (Ustawienia → Controls) gra i skróty są wyciszone:
         // pierwszy wciśnięty klawisz trafia do przypisania, Esc anuluje.
         if let Some(action) = self.rebinding {
@@ -2203,6 +2228,33 @@ impl App {
                         };
                         if widgets::key_button(ui, &text, waiting).clicked() {
                             self.rebinding = if waiting { None } else { Some(*action) };
+                            self.pad_rebinding = None;
+                        }
+                        if group == 0 {
+                            let pad_waiting = self.pad_rebinding == Some(*action);
+                            let pad_text = if pad_waiting {
+                                t("Press pad…").to_owned()
+                            } else {
+                                self.cfg
+                                    .pad
+                                    .get(*action)
+                                    .map_or("", |b| b.name())
+                                    .to_owned()
+                            };
+                            if widgets::key_button(ui, &pad_text, pad_waiting).clicked() {
+                                if self.emu.is_none() {
+                                    self.toast(t(
+                                        "Load a game first – the gamepad is read while it runs",
+                                    ));
+                                } else {
+                                    self.pad_rebinding =
+                                        if pad_waiting { None } else { Some(*action) };
+                                    self.rebinding = None;
+                                    if let Some(e) = &self.emu {
+                                        e.shared.pad_last.store(0, Relaxed);
+                                    }
+                                }
+                            }
                         }
                         ui.label(RichText::new(action.label()).color(theme::TEXT));
                         ui.end_row();
@@ -2230,13 +2282,20 @@ impl App {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    !self.cfg.keymap.is_default(),
+                    !self.cfg.keymap.is_default() || !self.cfg.pad.is_default(),
                     egui::Button::new(t("Reset to defaults")),
                 )
                 .clicked()
             {
                 self.cfg.keymap = Default::default();
+                self.cfg.pad = Default::default();
+                if let Some(e) = &self.emu
+                    && let Ok(mut m) = e.shared.pad_map.lock()
+                {
+                    *m = self.cfg.pad.clone();
+                }
                 self.rebinding = None;
+                self.pad_rebinding = None;
                 self.cfg.save();
             }
             if widgets::primary_button(ui, t("Save keys")).clicked() {
@@ -2247,7 +2306,7 @@ impl App {
         ui.add_space(6.0);
         ui.label(
             RichText::new(t(
-                "Gamepads work automatically (Nintendo layout: East = A, South = B).",
+                "Gamepad: the second column is for your pad. Click it, then press the new button on the pad. The left stick always acts as the D-pad.",
             ))
             .small()
             .color(MUTED),

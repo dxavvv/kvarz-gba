@@ -113,7 +113,7 @@ impl Action {
     }
 
     /// Stały identyfikator w pliku ustawień.
-    fn id(self) -> &'static str {
+    pub(crate) fn id(self) -> &'static str {
         match self {
             Action::Up => "up",
             Action::Down => "down",
