@@ -1,0 +1,2492 @@
+//! Interfejs graficzny Kvarz (egui): menu, ekran gry, panel boczny, okna diagnostyczne.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, Key, RichText, TextureHandle, TextureOptions, Vec2,
+};
+use gba_core::cheats;
+use gba_core::gba::{RomInfo, key};
+use gba_core::ppu::{HEIGHT, WIDTH};
+
+use crate::config::Config;
+use crate::debug;
+use crate::emu::{self, Cmd, EmuHandle, Event, Machine};
+use crate::script::Step;
+use crate::theme::{self, ACCENT, ACCENT_DIM, CARD, CARD_HOVER, ERROR, MUTED, VIOLET, WARN};
+use crate::widgets::{self, Icon};
+use crate::{png, rom};
+
+const SLOTS: u32 = 9;
+const TOAST_TIME: Duration = Duration::from_millis(2800);
+/// Po tylu sekundach bez ruchu myszy w pełnym ekranie chowamy pasek i kursor.
+const HUD_TIME: Duration = Duration::from_millis(2500);
+/// Rozmiar małej tekstury tła ambient (blok 10×10 pikseli gry = 1 piksel tekstury).
+const AMBIENT_W: usize = WIDTH / 10;
+const AMBIENT_H: usize = HEIGHT / 10;
+const FULL_UV: egui::Rect = egui::Rect {
+    min: egui::pos2(0.0, 0.0),
+    max: egui::pos2(1.0, 1.0),
+};
+
+/// Opcje uruchomienia przekazane z wiersza poleceń.
+#[derive(Default)]
+pub struct Launch {
+    pub rom: Option<PathBuf>,
+    pub bios: Option<PathBuf>,
+    pub skip_intro: Option<bool>,
+    pub audio: bool,
+    pub cheats: Option<PathBuf>,
+    pub script: Vec<Step>,
+    /// Zrzut całego okna po N klatkach interfejsu (do testów wizualnych) i ścieżka wyniku.
+    pub ui_shot: Option<(PathBuf, u32)>,
+    pub windows: Vec<String>,
+    pub layers: u16,
+    pub turbo: Option<u32>,
+    /// Zacznij nagrywać od razu do tego pliku.
+    pub record: Option<PathBuf>,
+    pub fullscreen: bool,
+    /// Włącz mikrofon od razu (domyślnie zawsze wyłączony).
+    pub mic: bool,
+}
+
+struct Toast {
+    text: String,
+    born: Instant,
+}
+
+#[derive(Default)]
+struct Windows {
+    settings: bool,
+    cpu: bool,
+    palette: bool,
+    tiles: bool,
+    layers: bool,
+    help: bool,
+    about: bool,
+}
+
+struct SlotInfo {
+    thumb: Option<TextureHandle>,
+    modified: Option<SystemTime>,
+}
+
+pub struct App {
+    cfg: Config,
+    launch_script: Vec<Step>,
+    layers: u16,
+    audio_on: bool,
+    cli_cheats: Option<PathBuf>,
+    emu: Option<EmuHandle>,
+    info: Option<RomInfo>,
+    rom_name: String,
+    cheat_count: usize,
+    texture: Option<TextureHandle>,
+    /// (mnożnik, filtr liniowy) użyty przy ostatnim zbudowaniu tekstury gry.
+    tex_key: (usize, bool),
+    /// Mała tekstura z uśrednionymi kolorami obrazu – tło „ambient”.
+    ambient: Option<TextureHandle>,
+    /// Ostatnio użyte powiększenie obrazu na ekranie (steruje ostrym skalowaniem).
+    draw_scale: f32,
+    /// Ostatni ruch myszy (pasek sterowania w pełnym ekranie chowa się po chwili).
+    last_move: Instant,
+    last_recording: Option<PathBuf>,
+    last_seq: u64,
+    toasts: Vec<Toast>,
+    slot: u32,
+    slots: Vec<SlotInfo>,
+    win: Windows,
+    error: Option<String>,
+    turbo_latch: bool,
+    /// Tab trzymany – śledzony z surowych zdarzeń, bo egui zjada Tab na nawigację fokusa.
+    tab_held: bool,
+    ui_frames: u32,
+    ui_shot: Option<(PathBuf, u32)>,
+    shot_requested: bool,
+    shot_slot: Arc<Mutex<Option<Arc<ColorImage>>>>,
+    debug_view: debug::View,
+    fullscreen: bool,
+    save_flash: Option<Instant>,
+    /// Historia FPS do wykresu w pasku statusu (próbka co ~250 ms).
+    fps_hist: Vec<f32>,
+    fps_sampled: Instant,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, launch: Launch) -> Self {
+        theme::apply(&cc.egui_ctx);
+        let mut cfg = Config::load();
+        if launch.bios.is_some() {
+            cfg.bios = launch.bios.clone();
+        }
+        if let Some(s) = launch.skip_intro {
+            cfg.skip_intro = s;
+        }
+        let mut app = Self {
+            cfg,
+            launch_script: launch.script,
+            layers: launch.layers,
+            audio_on: launch.audio,
+            cli_cheats: launch.cheats,
+            emu: None,
+            info: None,
+            rom_name: String::new(),
+            cheat_count: 0,
+            texture: None,
+            tex_key: (1, false),
+            ambient: None,
+            draw_scale: 0.0,
+            last_move: Instant::now(),
+            last_recording: None,
+            last_seq: u64::MAX,
+            toasts: Vec::new(),
+            slot: 1,
+            slots: (0..SLOTS)
+                .map(|_| SlotInfo {
+                    thumb: None,
+                    modified: None,
+                })
+                .collect(),
+            win: Windows::default(),
+            error: None,
+            turbo_latch: false,
+            tab_held: false,
+            ui_frames: 0,
+            ui_shot: launch.ui_shot,
+            shot_requested: false,
+            shot_slot: Default::default(),
+            debug_view: debug::View::default(),
+            fullscreen: false,
+            save_flash: None,
+            fps_hist: Vec::new(),
+            fps_sampled: Instant::now(),
+        };
+        for w in &launch.windows {
+            match w.as_str() {
+                "settings" => app.win.settings = true,
+                "cpu" => app.win.cpu = true,
+                "palette" => app.win.palette = true,
+                "tiles" => app.win.tiles = true,
+                "layers" => app.win.layers = true,
+                "help" => app.win.help = true,
+                "about" => app.win.about = true,
+                _ => {}
+            }
+        }
+        if let Some(path) = launch.rom {
+            app.open_rom(&cc.egui_ctx, &path);
+        }
+        if let Some(path) = launch.record {
+            app.send(Cmd::StartRecording(path, app.cfg.record_scale));
+        }
+        if launch.mic {
+            app.send(Cmd::SetMic(true));
+        }
+        if launch.fullscreen {
+            app.set_fullscreen(&cc.egui_ctx, true);
+        }
+        if let Some(t) = launch.turbo {
+            app.cfg.turbo_speed = t.min(16);
+            app.turbo_latch = true;
+        }
+        app
+    }
+
+    fn toast(&mut self, text: impl Into<String>) {
+        self.toasts.push(Toast {
+            text: text.into(),
+            born: Instant::now(),
+        });
+    }
+
+    // ---- ładowanie gier -----------------------------------------------------------------
+
+    fn open_rom(&mut self, ctx: &egui::Context, path: &Path) {
+        let rom = match rom::load(path) {
+            Ok(r) => r,
+            Err(e) => {
+                self.error = Some(format!(
+                    "{}\n\n{e}",
+                    path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+                ));
+                return;
+            }
+        };
+        let bios = match &self.cfg.bios {
+            Some(p) => match std::fs::read(p) {
+                Ok(b) => Some(b),
+                Err(e) => {
+                    self.toast(format!(
+                        "Can't load the BIOS ({e}) – using the built-in one"
+                    ));
+                    None
+                }
+            },
+            None => None,
+        };
+        // Kody: domyślny `<rom>.cht` jest opcjonalny, ale błędny plik zgłaszamy.
+        let cheat_file = self
+            .cli_cheats
+            .clone()
+            .unwrap_or_else(|| path.with_extension("cht"));
+        let cheats = match std::fs::read_to_string(&cheat_file) {
+            Ok(text) => match cheats::parse(&text) {
+                Ok(list) => list,
+                Err(e) => {
+                    self.toast(format!("Cheats: {e}"));
+                    Vec::new()
+                }
+            },
+            Err(_) => Vec::new(),
+        };
+        self.cheat_count = cheats.len();
+        // Stara gra musi się zamknąć (i zapisać) przed startem nowej.
+        self.emu = None;
+        let machine = Machine {
+            rom,
+            bios,
+            skip_intro: self.cfg.skip_intro,
+            save_path: path.with_extension("sav"),
+            rom_path: path.to_path_buf(),
+            cheats,
+            script: self.launch_script.clone(),
+            layers: self.layers,
+        };
+        self.rom_name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("GBA")
+            .to_owned();
+        self.emu = Some(EmuHandle::spawn(
+            machine,
+            self.audio_on,
+            ctx.clone(),
+            &self.cfg,
+        ));
+        self.info = None;
+        self.error = None;
+        self.last_seq = u64::MAX;
+        self.cfg.remember(path);
+        self.cfg.save();
+        self.turbo_latch = false;
+        self.refresh_slots(ctx);
+        self.toast(format!("Started: {}", self.rom_name));
+    }
+
+    fn close_game(&mut self) {
+        self.emu = None;
+        self.info = None;
+        self.texture = None;
+    }
+
+    fn pick_rom(&mut self, ctx: &egui::Context) {
+        let picked = rfd::FileDialog::new()
+            .set_title("Kvarz – choose a game")
+            .add_filter("Game Boy Advance ROM", &["gba", "agb", "bin", "zip"])
+            .pick_file();
+        if let Some(p) = picked {
+            self.open_rom(ctx, &p);
+        }
+    }
+
+    // ---- sloty stanów -------------------------------------------------------------------
+
+    fn refresh_slots(&mut self, ctx: &egui::Context) {
+        let Some(emu) = &self.emu else { return };
+        let rom_path = emu.rom_path.clone();
+        for n in 1..=SLOTS {
+            self.refresh_slot(ctx, &rom_path, n);
+        }
+    }
+
+    fn refresh_slot(&mut self, ctx: &egui::Context, rom_path: &Path, n: u32) {
+        let slot = &mut self.slots[n as usize - 1];
+        slot.modified = std::fs::metadata(emu::state_path(rom_path, n))
+            .and_then(|m| m.modified())
+            .ok();
+        slot.thumb = None;
+        if slot.modified.is_none() {
+            return;
+        }
+        if let Ok(bytes) = std::fs::read(emu::thumb_path(rom_path, n))
+            && bytes.len() == emu::THUMB_W * emu::THUMB_H * 3
+        {
+            let img = ColorImage::from_rgb([emu::THUMB_W, emu::THUMB_H], &bytes);
+            slot.thumb = Some(ctx.load_texture(format!("slot{n}"), img, TextureOptions::LINEAR));
+        }
+    }
+
+    // ---- sterowanie --------------------------------------------------------------------
+
+    fn send(&self, cmd: Cmd) {
+        if let Some(e) = &self.emu {
+            e.send(cmd);
+        }
+    }
+
+    fn toggle_pause(&mut self) {
+        if let Some(e) = &self.emu {
+            let p = !e.shared.paused.load(Relaxed);
+            e.shared.paused.store(p, Relaxed);
+            self.toast(if p { "Paused" } else { "Resumed" });
+        }
+    }
+
+    fn toggle_cheats(&mut self) {
+        if let Some(e) = &self.emu {
+            let v = !e.shared.cheats_on.load(Relaxed);
+            e.shared.cheats_on.store(v, Relaxed);
+            self.toast(format!("Cheats: {}", if v { "on" } else { "off" }));
+        }
+    }
+
+    fn handle_events(&mut self, ctx: &egui::Context) {
+        let mut events = Vec::new();
+        if let Some(e) = &self.emu {
+            while let Ok(ev) = e.events.try_recv() {
+                events.push(ev);
+            }
+        }
+        for ev in events {
+            match ev {
+                Event::Started(info) => self.info = Some(*info),
+                Event::Message(m) => self.toast(m),
+                Event::SlotChanged(n) => {
+                    if let Some(e) = &self.emu {
+                        let p = e.rom_path.clone();
+                        self.refresh_slot(ctx, &p, n);
+                    }
+                }
+                Event::SaveWritten => self.save_flash = Some(Instant::now()),
+                Event::RecordingStopped(s) => self.last_recording = Some(s.path),
+            }
+        }
+    }
+
+    fn keyboard(&mut self, ctx: &egui::Context) {
+        // Żaden przycisk nie może przechwycić klawiatury: po kliknięciu egui daje mu fokus, a wtedy
+        // Spacja „klika" go ponownie, a Tab przeskakuje po kontrolkach zamiast włączać turbo.
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        // Stan Tab liczymy sami ze zdarzeń surowych (egui nie pokazuje go jako wciśniętego).
+        let mut tab = self.tab_held;
+        ctx.input(|i| {
+            for e in &i.raw.events {
+                if let egui::Event::Key {
+                    key: Key::Tab,
+                    pressed,
+                    ..
+                } = e
+                {
+                    tab = *pressed;
+                }
+            }
+            if !i.focused {
+                tab = false;
+            }
+        });
+        self.tab_held = tab;
+        const MAP: [(Key, u16); 10] = [
+            (Key::X, key::A),
+            (Key::Z, key::B),
+            (Key::Backspace, key::SELECT),
+            (Key::Enter, key::START),
+            (Key::ArrowRight, key::RIGHT),
+            (Key::ArrowLeft, key::LEFT),
+            (Key::ArrowUp, key::UP),
+            (Key::ArrowDown, key::DOWN),
+            (Key::S, key::R),
+            (Key::A, key::L),
+        ];
+        const HOTKEYS: [Key; 26] = [
+            Key::P,
+            Key::N,
+            Key::F2,
+            Key::F5,
+            Key::F9,
+            Key::F11,
+            Key::F12,
+            Key::M,
+            Key::C,
+            Key::B,
+            Key::F3,
+            Key::Space,
+            Key::O,
+            Key::F1,
+            Key::F7,
+            Key::F8,
+            Key::Escape,
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        let (mask, pressed, turbo_held, rewind_held, ctrl) = ctx.input(|i| {
+            let mask = MAP
+                .iter()
+                .filter(|(k, _)| i.key_down(*k))
+                .fold(0, |acc, (_, b)| acc | b);
+            let pressed: Vec<Key> = HOTKEYS.into_iter().filter(|k| i.key_pressed(*k)).collect();
+            (
+                mask,
+                pressed,
+                i.key_down(Key::Tab) || i.modifiers.shift,
+                i.key_down(Key::R),
+                i.modifiers.command,
+            )
+        });
+        if let Some(e) = &self.emu {
+            e.shared.keys.store(mask, Relaxed);
+            let speed = if turbo_held || self.tab_held || self.turbo_latch {
+                self.cfg.turbo_speed
+            } else {
+                1
+            };
+            e.shared.speed.store(speed, Relaxed);
+            e.shared.rewinding.store(rewind_held && !ctrl, Relaxed);
+        }
+        for k in pressed {
+            match k {
+                Key::O if ctrl => self.pick_rom(ctx),
+                Key::P => self.toggle_pause(),
+                Key::N => self.send(Cmd::StepFrame),
+                Key::F2 => self.send(Cmd::Reset),
+                Key::F5 => self.send(Cmd::SaveState(self.slot)),
+                Key::F9 => self.send(Cmd::LoadState(self.slot)),
+                Key::F11 => self.set_fullscreen(ctx, !self.fullscreen),
+                Key::F12 => self.send(Cmd::Screenshot(screenshot_dir())),
+                Key::F8 => self.toggle_recording(),
+                Key::F7 => self.toggle_mic(),
+                Key::M => self.set_muted(!self.cfg.muted),
+                Key::C => self.set_color(!self.cfg.color_correction),
+                Key::B => self.set_blend(!self.cfg.frame_blend),
+                Key::F3 => self.toggle_cheats(),
+                Key::F1 => self.cfg.show_side_panel = !self.cfg.show_side_panel,
+                Key::Space => {
+                    self.turbo_latch = !self.turbo_latch;
+                    self.toast(if self.turbo_latch {
+                        "Turbo on"
+                    } else {
+                        "Turbo off"
+                    });
+                }
+                Key::Escape if self.fullscreen => self.set_fullscreen(ctx, false),
+                Key::Num1 => self.slot = 1,
+                Key::Num2 => self.slot = 2,
+                Key::Num3 => self.slot = 3,
+                Key::Num4 => self.slot = 4,
+                Key::Num5 => self.slot = 5,
+                Key::Num6 => self.slot = 6,
+                Key::Num7 => self.slot = 7,
+                Key::Num8 => self.slot = 8,
+                Key::Num9 => self.slot = 9,
+                _ => {}
+            }
+        }
+    }
+
+    fn set_fullscreen(&mut self, ctx: &egui::Context, on: bool) {
+        self.fullscreen = on;
+        self.last_move = Instant::now();
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
+    }
+
+    fn set_muted(&mut self, on: bool) {
+        self.cfg.muted = on;
+        if let Some(e) = &self.emu {
+            e.shared.muted.store(on, Relaxed);
+        }
+        self.toast(if on { "Sound muted" } else { "Sound on" });
+    }
+
+    fn set_volume(&mut self, v: f32) {
+        self.cfg.volume = v;
+        if let Some(e) = &self.emu {
+            e.shared.volume_milli.store((v * 1000.0) as u32, Relaxed);
+        }
+    }
+
+    fn set_color(&mut self, on: bool) {
+        self.cfg.color_correction = on;
+        if let Some(e) = &self.emu {
+            e.shared.color.store(on, Relaxed);
+        }
+    }
+
+    fn set_blend(&mut self, on: bool) {
+        self.cfg.frame_blend = on;
+        if let Some(e) = &self.emu {
+            e.shared.blend.store(on, Relaxed);
+        }
+    }
+
+    // ---- rysowanie ---------------------------------------------------------------------
+
+    /// Mnożnik tekstury i filtr dla bieżącej skali: domyślnie „ostre piksele” – obraz najpierw
+    /// powiększamy całkowitą wielokrotnością (najbliższy sąsiad), a resztę do rozmiaru okna
+    /// dociągamy filtrem liniowym. Dzięki temu piksele nie są nierówne ani rozmyte przy skali
+    /// ułamkowej (np. pełny ekran 1080p = 6,75×).
+    fn scaling(&self) -> (usize, bool) {
+        let s = self.draw_scale;
+        if self.cfg.smooth {
+            return (1, true);
+        }
+        if self.cfg.integer_scale {
+            return (1, false);
+        }
+        if s > 0.0 && s < 1.0 {
+            return (1, true); // pomniejszanie: filtr liniowy wygląda lepiej niż „schodki”
+        }
+        sharp_factor(s)
+    }
+
+    fn update_texture(&mut self, ctx: &egui::Context) {
+        let Some(e) = &self.emu else { return };
+        let seq = e.shared.frame_seq.load(Relaxed);
+        let key = self.scaling();
+        if seq == self.last_seq && self.texture.is_some() && self.tex_key == key {
+            return;
+        }
+        let (k, linear) = key;
+        let options = if linear {
+            TextureOptions::LINEAR
+        } else {
+            TextureOptions::NEAREST
+        };
+        let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
+        let mut ambient = Vec::new();
+        if let Ok(f) = e.shared.frame.lock() {
+            for &p in f.iter() {
+                rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8, 255]);
+            }
+            if self.cfg.ambient {
+                ambient = ambient_cells(&f);
+            }
+        }
+        let image = if k == 1 {
+            ColorImage::from_rgba_unmultiplied([WIDTH, HEIGHT], &rgba)
+        } else {
+            ColorImage::from_rgba_unmultiplied(
+                [WIDTH * k, HEIGHT * k],
+                &upscale_rgba(&rgba, WIDTH, HEIGHT, k),
+            )
+        };
+        match &mut self.texture {
+            Some(t) if self.tex_key == key => t.set(image, options),
+            _ => self.texture = Some(ctx.load_texture("game", image, options)),
+        }
+        self.tex_key = key;
+        if !ambient.is_empty() {
+            let small = ColorImage::from_rgba_unmultiplied([AMBIENT_W, AMBIENT_H], &ambient);
+            match &mut self.ambient {
+                Some(t) => t.set(small, TextureOptions::LINEAR),
+                None => {
+                    self.ambient = Some(ctx.load_texture("ambient", small, TextureOptions::LINEAR))
+                }
+            }
+        }
+        self.last_seq = seq;
+    }
+
+    fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let playing = self.emu.is_some();
+        egui::MenuBar::new().ui(ui, |ui| {
+            let (logo, _) = ui.allocate_exact_size(Vec2::splat(20.0), egui::Sense::hover());
+            widgets::paint_logo(ui.painter(), logo.center(), 9.0);
+            ui.label(RichText::new("Kvarz").strong().color(ACCENT));
+            ui.add_space(6.0);
+            ui.menu_button("File", |ui| {
+                if ui
+                    .add(egui::Button::new("Open ROM…").shortcut_text("Ctrl+O"))
+                    .clicked()
+                {
+                    ui.close();
+                    self.pick_rom(&ctx);
+                }
+                ui.add_enabled_ui(!self.cfg.recent.is_empty(), |ui| {
+                    ui.menu_button("Recent games", |ui| {
+                        let mut chosen = None;
+                        for p in self.cfg.recent.clone() {
+                            let name = p
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("?")
+                                .to_owned();
+                            if ui
+                                .button(name)
+                                .on_hover_text(p.display().to_string())
+                                .clicked()
+                            {
+                                chosen = Some(p);
+                            }
+                        }
+                        if let Some(p) = chosen {
+                            ui.close();
+                            self.open_rom(&ctx, &p);
+                        }
+                    });
+                });
+                ui.separator();
+                if ui.button("Open recordings folder").clicked() {
+                    let dir = video_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_folder(&dir);
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        playing,
+                        egui::Button::new("Screenshot").shortcut_text("F12"),
+                    )
+                    .clicked()
+                {
+                    self.send(Cmd::Screenshot(screenshot_dir()));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(playing, egui::Button::new("Close game"))
+                    .clicked()
+                {
+                    self.close_game();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Quit").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Emulation", |ui| {
+                let paused = self
+                    .emu
+                    .as_ref()
+                    .is_some_and(|e| e.shared.paused.load(Relaxed));
+                if ui
+                    .add_enabled(
+                        playing,
+                        egui::Button::new(if paused { "Resume" } else { "Pause" })
+                            .shortcut_text("P"),
+                    )
+                    .clicked()
+                {
+                    self.toggle_pause();
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        playing && paused,
+                        egui::Button::new("Frame advance").shortcut_text("N"),
+                    )
+                    .clicked()
+                {
+                    self.send(Cmd::StepFrame);
+                }
+                if ui
+                    .add_enabled(playing, egui::Button::new("Reset").shortcut_text("F2"))
+                    .clicked()
+                {
+                    self.send(Cmd::Reset);
+                    ui.close();
+                }
+                ui.separator();
+                let recording = self
+                    .emu
+                    .as_ref()
+                    .is_some_and(|e| e.shared.recording.load(Relaxed));
+                let rec_label = if recording {
+                    "Stop recording"
+                } else {
+                    "Record gameplay (AVI)"
+                };
+                if ui
+                    .add_enabled(playing, egui::Button::new(rec_label).shortcut_text("F8"))
+                    .clicked()
+                {
+                    self.toggle_recording();
+                    ui.close();
+                }
+                let mic_on = self
+                    .emu
+                    .as_ref()
+                    .is_some_and(|e| e.shared.mic_on.load(Relaxed));
+                let mic_label = if mic_on {
+                    "Mute microphone"
+                } else {
+                    "Enable microphone (for recording)"
+                };
+                if ui
+                    .add_enabled(playing, egui::Button::new(mic_label).shortcut_text("F7"))
+                    .clicked()
+                {
+                    self.toggle_mic();
+                    ui.close();
+                }
+                ui.separator();
+                let turbo_label = if self.turbo_latch {
+                    "✔ Turbo"
+                } else {
+                    "Turbo"
+                };
+                if ui
+                    .add_enabled(
+                        playing,
+                        egui::Button::new(turbo_label).shortcut_text("Space / Tab / Shift"),
+                    )
+                    .clicked()
+                {
+                    self.turbo_latch = !self.turbo_latch;
+                }
+                ui.label(
+                    RichText::new("Rewind: hold R")
+                        .color(MUTED)
+                        .small(),
+                );
+                ui.separator();
+                ui.add_enabled_ui(playing, |ui| {
+                    ui.menu_button("Save state", |ui| {
+                        for n in 1..=SLOTS {
+                            if ui.button(format!("Slot {n}")).clicked() {
+                                self.slot = n;
+                                self.send(Cmd::SaveState(n));
+                                ui.close();
+                            }
+                        }
+                    });
+                    ui.menu_button("Load state", |ui| {
+                        for n in 1..=SLOTS {
+                            let has = self.slots[n as usize - 1].modified.is_some();
+                            if ui
+                                .add_enabled(has, egui::Button::new(format!("Slot {n}")))
+                                .clicked()
+                            {
+                                self.slot = n;
+                                self.send(Cmd::LoadState(n));
+                                ui.close();
+                            }
+                        }
+                    });
+                });
+                let cheats_on = self
+                    .emu
+                    .as_ref()
+                    .is_some_and(|e| e.shared.cheats_on.load(Relaxed));
+                let label = format!(
+                    "{}Cheats ({})",
+                    if cheats_on { "✔ " } else { "" },
+                    self.cheat_count
+                );
+                if ui
+                    .add_enabled(
+                        playing && self.cheat_count > 0,
+                        egui::Button::new(label).shortcut_text("F3"),
+                    )
+                    .clicked()
+                {
+                    self.toggle_cheats();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                ui.checkbox(&mut self.cfg.show_side_panel, "Side panel  (F1)");
+                let mut fs = self.fullscreen;
+                if ui.checkbox(&mut fs, "Fullscreen  (F11)").changed() {
+                    self.set_fullscreen(&ctx, fs);
+                }
+                ui.separator();
+                ui.checkbox(&mut self.cfg.integer_scale, "Integer scaling only")
+                    .on_hover_text(
+                        "The picture is always a whole multiple of 240×160 (black/ambient margins around it)",
+                    );
+                ui.checkbox(&mut self.cfg.smooth, "Smoothing (blurred pixels)")
+                    .on_hover_text("The picture is sharp by default; this enables a plain linear filter");
+                ui.checkbox(&mut self.cfg.ambient, "Ambient background (colours from the picture)");
+                let mut color = self.cfg.color_correction;
+                if ui
+                    .checkbox(&mut color, "LCD colour correction  (C)")
+                    .changed()
+                {
+                    self.set_color(color);
+                }
+                let mut blend = self.cfg.frame_blend;
+                if ui.checkbox(&mut blend, "Frame blending  (B)").changed() {
+                    self.set_blend(blend);
+                }
+                ui.separator();
+                ui.menu_button("Window size", |ui| {
+                    for n in 1..=6u32 {
+                        if ui
+                            .button(format!(
+                                "{n}×  ({}×{})",
+                                WIDTH as u32 * n,
+                                HEIGHT as u32 * n
+                            ))
+                            .clicked()
+                        {
+                            self.resize_window(&ctx, n);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+            ui.menu_button("Sound", |ui| {
+                let mut muted = self.cfg.muted;
+                if ui.checkbox(&mut muted, "Mute  (M)").changed() {
+                    self.set_muted(muted);
+                }
+                let mut v = self.cfg.volume;
+                let slider = egui::Slider::new(&mut v, 0.0..=1.5)
+                    .text("volume")
+                    .custom_formatter(|n, _| format!("{:.0}%", n * 100.0));
+                if ui.add(slider).changed() {
+                    self.set_volume(v);
+                }
+            });
+            ui.menu_button("Tools", |ui| {
+                ui.checkbox(&mut self.win.settings, "Settings");
+                ui.separator();
+                ui.checkbox(&mut self.win.cpu, "CPU and I/O registers");
+                ui.checkbox(&mut self.win.palette, "Colour palette");
+                ui.checkbox(&mut self.win.tiles, "VRAM tiles");
+                ui.checkbox(&mut self.win.layers, "Picture layers");
+            });
+            ui.menu_button("Help", |ui| {
+                ui.checkbox(&mut self.win.help, "Controls");
+                ui.checkbox(&mut self.win.about, "About");
+            });
+        });
+    }
+
+    fn resize_window(&mut self, ctx: &egui::Context, n: u32) {
+        // Okno = obraz + menu i pasek stanu (~70 px) + ewentualny panel boczny.
+        let side = if self.cfg.show_side_panel && self.emu.is_some() {
+            290.0
+        } else {
+            0.0
+        };
+        let size = Vec2::new(
+            (WIDTH as u32 * n) as f32 + side + 28.0,
+            (HEIGHT as u32 * n) as f32 + 100.0,
+        );
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+    }
+
+    fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(shared) = self.emu.as_ref().map(|e| e.shared.clone()) else {
+            self.fps_hist.clear();
+            ui.horizontal_centered(|ui| {
+                ui.label(RichText::new("No game running").color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(format!("Kvarz {}", env!("CARGO_PKG_VERSION")))
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+            });
+            return;
+        };
+        // Próbkowanie FPS do wykresu.
+        if self.fps_sampled.elapsed() >= Duration::from_millis(250) {
+            self.fps_sampled = Instant::now();
+            self.fps_hist.push(shared.fps10.load(Relaxed) as f32 / 10.0);
+            if self.fps_hist.len() > 80 {
+                self.fps_hist.remove(0);
+            }
+        }
+        ui.horizontal_centered(|ui| {
+            let fps = shared.fps10.load(Relaxed) as f32 / 10.0;
+            let paused = shared.paused.load(Relaxed);
+            let speed = shared.speed.load(Relaxed);
+            let rewinding = shared.rewinding.load(Relaxed);
+            let (color, state) = if paused {
+                (WARN, "PAUSED".to_owned())
+            } else if rewinding {
+                (VIOLET, "REWIND".to_owned())
+            } else if speed != 1 {
+                (
+                    ACCENT,
+                    if speed == 0 {
+                        "TURBO MAX".to_owned()
+                    } else {
+                        format!("TURBO ×{speed}")
+                    },
+                )
+            } else {
+                (Color32::from_rgb(0x5C, 0xE0, 0x8A), "PLAYING".to_owned())
+            };
+            pill(ui, &state, color);
+            ui.label(RichText::new(format!("{fps:.1} FPS")).monospace());
+            let (spark, _) = ui.allocate_exact_size(Vec2::new(84.0, 16.0), egui::Sense::hover());
+            widgets::paint_sparkline(ui.painter(), spark, &self.fps_hist, ACCENT);
+            ui.label(RichText::new(format!("{:.0}%", fps / 59.7275 * 100.0)).color(MUTED));
+            if shared.recording.load(Relaxed) {
+                let blink = 0.55 + 0.45 * (ui.input(|i| i.time) as f32 * 5.0).sin();
+                let (dot, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    dot.center(),
+                    5.0,
+                    widgets::REC_RED.gamma_multiply(blink),
+                );
+                let text = format!(
+                    "REC {} · {:.1} MB",
+                    widgets::format_clock(shared.rec_frames.load(Relaxed)),
+                    shared.rec_bytes.load(Relaxed) as f32 / 1e6
+                );
+                ui.label(RichText::new(text).small().strong().color(widgets::REC_RED));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button(
+                    ui,
+                    26.0,
+                    Icon::Fullscreen,
+                    false,
+                    None,
+                    "Fullscreen (F11, or double-click the picture)",
+                )
+                .clicked()
+                {
+                    self.set_fullscreen(&ctx, true);
+                }
+                let panel = self.cfg.show_side_panel;
+                if widgets::icon_button(ui, 26.0, Icon::Panel, panel, None, "Side panel (F1)")
+                    .clicked()
+                {
+                    self.cfg.show_side_panel = !panel;
+                }
+                ui.separator();
+                let mut v = self.cfg.volume;
+                if widgets::volume_bar(ui, 96.0, &mut v, 1.5, self.cfg.muted) {
+                    self.set_volume(v);
+                }
+                let muted = self.cfg.muted;
+                if widgets::icon_button(
+                    ui,
+                    26.0,
+                    if muted { Icon::Mute } else { Icon::Speaker },
+                    muted,
+                    Some(WARN),
+                    "Mute (M)",
+                )
+                .clicked()
+                {
+                    self.set_muted(!muted);
+                }
+                let mic_on = shared.mic_on.load(Relaxed);
+                let mic_tip = if mic_on {
+                    "Microphone on – click to mute (F7)"
+                } else {
+                    "Microphone muted – click to add your voice to recordings (F7)"
+                };
+                if widgets::icon_button(
+                    ui,
+                    26.0,
+                    if mic_on { Icon::Mic } else { Icon::MicOff },
+                    mic_on,
+                    Some(widgets::REC_RED),
+                    mic_tip,
+                )
+                .clicked()
+                {
+                    self.toggle_mic();
+                }
+                if self
+                    .save_flash
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+                {
+                    ui.separator();
+                    ui.label(RichText::new("save written").color(ACCENT).small());
+                }
+                ui.separator();
+                ui.label(format!("Slot {}", self.slot));
+                let depth = shared.rewind_depth.load(Relaxed);
+                ui.label(
+                    RichText::new(format!("rewind {:.0} s", depth as f32 * 2.0 / 59.7))
+                        .color(MUTED)
+                        .small(),
+                );
+            });
+        });
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.add_space(6.0);
+            section(ui, "GAME", |ui| {
+                let Some(info) = &self.info else {
+                    ui.label(RichText::new("Loading…").color(MUTED));
+                    return;
+                };
+                let title = if info.title.is_empty() {
+                    self.rom_name.clone()
+                } else {
+                    info.title.clone()
+                };
+                ui.horizontal(|ui| {
+                    let (badge, _) =
+                        ui.allocate_exact_size(Vec2::splat(50.0), egui::Sense::hover());
+                    widgets::paint_badge(
+                        ui.painter(),
+                        badge,
+                        &info.game_code,
+                        &widgets::initials(&title),
+                    );
+                    ui.vertical(|ui| {
+                        ui.add_space(2.0);
+                        ui.label(RichText::new(clip(&title, 18)).strong().size(16.0));
+                        let save = format!(
+                            "{:?}{}",
+                            info.save,
+                            if info.has_rtc { " + RTC" } else { "" }
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {:.0} MiB · {save}",
+                                info.game_code,
+                                info.size as f32 / 1048576.0
+                            ))
+                            .small()
+                            .color(MUTED),
+                        );
+                    });
+                });
+                if self.cheat_count > 0 {
+                    ui.label(
+                        RichText::new(format!("{} active cheats", self.cheat_count))
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                if !info.header_ok {
+                    ui.label(
+                        RichText::new("Warning: header checksum mismatch")
+                            .color(WARN)
+                            .small(),
+                    );
+                }
+            });
+            let (paused, recording, rec_frames, mic_on, mic_level) = self
+                .emu
+                .as_ref()
+                .map(|e| {
+                    let s = &e.shared;
+                    (
+                        s.paused.load(Relaxed),
+                        s.recording.load(Relaxed),
+                        s.rec_frames.load(Relaxed),
+                        s.mic_on.load(Relaxed),
+                        s.mic_level.load(Relaxed) as f32 / 1000.0,
+                    )
+                })
+                .unwrap_or_default();
+            section(ui, "CONTROLS", |ui| {
+                let gap = ui.spacing().item_spacing.x;
+                let third = Vec2::new((ui.available_width() - 2.0 * gap) / 3.0, 54.0);
+                let half = Vec2::new((ui.available_width() - gap) / 2.0, 54.0);
+                ui.horizontal(|ui| {
+                    let (icon, label) = if paused {
+                        (Icon::Play, "Resume")
+                    } else {
+                        (Icon::Pause, "Pause")
+                    };
+                    if widgets::tile_button(ui, third, icon, label, paused, true)
+                        .on_hover_text("P")
+                        .clicked()
+                    {
+                        self.toggle_pause();
+                    }
+                    if widgets::tile_button(ui, third, Icon::Reset, "Reset", false, true)
+                        .on_hover_text("F2")
+                        .clicked()
+                    {
+                        self.send(Cmd::Reset);
+                    }
+                    if widgets::tile_button(ui, third, Icon::Fast, "Turbo", self.turbo_latch, true)
+                        .on_hover_text("Space / Tab")
+                        .clicked()
+                    {
+                        self.turbo_latch = !self.turbo_latch;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if widgets::tile_button(ui, half, Icon::Camera, "Screenshot", false, true)
+                        .on_hover_text("F12")
+                        .clicked()
+                    {
+                        self.send(Cmd::Screenshot(screenshot_dir()));
+                    }
+                    if widgets::tile_button(ui, half, Icon::Fullscreen, "Fullscreen", false, true)
+                        .on_hover_text("F11 or double-click the picture")
+                        .clicked()
+                    {
+                        self.set_fullscreen(&ctx, true);
+                    }
+                });
+            });
+            section(ui, "RECORDING", |ui| {
+                let gap = ui.spacing().item_spacing.x;
+                let half = Vec2::new((ui.available_width() - gap) / 2.0, 54.0);
+                ui.horizontal(|ui| {
+                    let (icon, label) = if recording {
+                        (Icon::Stop, widgets::format_clock(rec_frames))
+                    } else {
+                        (Icon::Record, "Record".to_owned())
+                    };
+                    let tip = if recording {
+                        "Stop recording (F8)"
+                    } else {
+                        "Record gameplay to a video file (F8)"
+                    };
+                    if widgets::tile_button_with(
+                        ui,
+                        half,
+                        icon,
+                        &label,
+                        recording,
+                        true,
+                        widgets::REC_RED,
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                    {
+                        self.toggle_recording();
+                    }
+                    let (icon, label) = if mic_on {
+                        (Icon::Mic, "Microphone")
+                    } else {
+                        (Icon::MicOff, "Microphone")
+                    };
+                    let tip = if mic_on {
+                        "Mute microphone (F7)"
+                    } else {
+                        "Add your voice to recordings (F7)"
+                    };
+                    if widgets::tile_button_with(
+                        ui,
+                        half,
+                        icon,
+                        label,
+                        mic_on,
+                        true,
+                        widgets::REC_RED,
+                    )
+                    .on_hover_text(tip)
+                    .clicked()
+                    {
+                        self.toggle_mic();
+                    }
+                });
+                if mic_on {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("level").small().color(MUTED));
+                        widgets::level_meter(ui, ui.available_width(), mic_level);
+                    });
+                } else {
+                    ui.label(
+                        RichText::new("The microphone is muted – nothing is captured.")
+                            .small()
+                            .color(MUTED),
+                    );
+                }
+                if let Some(path) = self.last_recording.clone() {
+                    ui.horizontal(|ui| {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("recording");
+                        ui.label(RichText::new(clip(name, 24)).small().color(MUTED));
+                        if ui
+                            .small_button("Show")
+                            .on_hover_text("Open the recording's folder")
+                            .clicked()
+                        {
+                            open_folder(path.parent().unwrap_or(Path::new(".")));
+                        }
+                    });
+                }
+            });
+            section(ui, "SAVE STATES", |ui| self.slots_ui(ui));
+        });
+    }
+
+    fn slots_ui(&mut self, ui: &mut egui::Ui) {
+        let thumb = Vec2::new(emu::THUMB_W as f32 * 0.62, emu::THUMB_H as f32 * 0.62);
+        let mut load_now = None;
+        egui::Grid::new("slots").spacing([8.0, 8.0]).show(ui, |ui| {
+            for n in 1..=SLOTS {
+                let selected = self.slot == n;
+                let slot = &self.slots[n as usize - 1];
+                let (rect, resp) = ui.allocate_exact_size(thumb, egui::Sense::click());
+                let painter = ui.painter_at(rect.expand(3.0));
+                painter.rect_filled(rect, 6.0, Color32::from_rgb(0x0B, 0x0D, 0x12));
+                if let Some(t) = &slot.thumb {
+                    painter.image(t.id(), rect, FULL_UV, Color32::WHITE);
+                } else {
+                    painter.text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        if slot.modified.is_some() {
+                            "?"
+                        } else {
+                            "empty"
+                        },
+                        egui::FontId::proportional(12.0),
+                        MUTED,
+                    );
+                }
+                let stroke = if selected {
+                    egui::Stroke::new(2.0, ACCENT)
+                } else if resp.hovered() {
+                    egui::Stroke::new(1.0, ACCENT_DIM)
+                } else {
+                    egui::Stroke::new(1.0, theme::LINE)
+                };
+                painter.rect_stroke(rect, 6.0, stroke, egui::StrokeKind::Outside);
+                let number_color = if selected { ACCENT } else { Color32::WHITE };
+                painter.text(
+                    rect.left_top() + egui::vec2(6.0, 4.0),
+                    Align2::LEFT_TOP,
+                    n.to_string(),
+                    egui::FontId::proportional(13.0),
+                    number_color,
+                );
+                let tip = match slot.modified {
+                    Some(t) => format!("Slot {n} – saved {} (double-click to load)", format_age(t)),
+                    None => format!("Slot {n} – empty"),
+                };
+                let resp = resp.on_hover_text(tip);
+                if resp.clicked() {
+                    self.slot = n;
+                }
+                if resp.double_clicked() && slot.modified.is_some() {
+                    load_now = Some(n);
+                }
+                if n % 3 == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+        if let Some(n) = load_now {
+            self.send(Cmd::LoadState(n));
+        }
+        ui.horizontal(|ui| {
+            if widgets::primary_button(ui, "Save  F5").clicked() {
+                self.send(Cmd::SaveState(self.slot));
+            }
+            let has = self.slots[self.slot as usize - 1].modified.is_some();
+            if ui.add_enabled(has, egui::Button::new("Load  F9")).clicked() {
+                self.send(Cmd::LoadState(self.slot));
+            }
+        });
+    }
+
+    fn game_view(&mut self, ui: &mut egui::Ui) {
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, theme::BG);
+        let Some(tex) = self.texture.clone() else {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new("Starting…").color(MUTED).size(18.0));
+            });
+            return;
+        };
+        // Wypełnienie poza obrazem: rozmyte kolory z samej gry (mała tekstura rozciągnięta filtrem liniowym).
+        if self.cfg.ambient
+            && let Some(a) = &self.ambient
+        {
+            ui.painter()
+                .image(a.id(), rect, FULL_UV, Color32::from_gray(96));
+        }
+        let (w, h) = (WIDTH as f32, HEIGHT as f32);
+        let margin = if self.fullscreen { 0.0 } else { 14.0 };
+        let avail = rect.shrink(margin).size();
+        let mut scale = (avail.x / w).min(avail.y / h).max(0.1);
+        if self.cfg.integer_scale && scale >= 1.0 {
+            scale = scale.floor();
+        }
+        self.draw_scale = scale;
+        let img = egui::Rect::from_center_size(rect.center(), Vec2::new(w * scale, h * scale));
+        let (paused, rewinding, speed, recording, rec_frames) = self
+            .emu
+            .as_ref()
+            .map(|e| {
+                let s = &e.shared;
+                (
+                    s.paused.load(Relaxed),
+                    s.rewinding.load(Relaxed),
+                    s.speed.load(Relaxed),
+                    s.recording.load(Relaxed),
+                    s.rec_frames.load(Relaxed),
+                )
+            })
+            .unwrap_or((false, false, 1, false, 0));
+        let painter = ui.painter();
+        // Miękki cień oddziela obraz od tła.
+        for i in (1..=4u8).rev() {
+            painter.rect_filled(
+                img.expand(i as f32 * 5.0),
+                6.0 + i as f32 * 4.0,
+                Color32::from_black_alpha(16),
+            );
+        }
+        painter.image(tex.id(), img, FULL_UV, Color32::WHITE);
+        if paused {
+            painter.rect_filled(img, 0.0, Color32::from_black_alpha(120));
+            widgets::paint_icon(
+                painter,
+                img.center() - egui::vec2(0.0, 22.0),
+                64.0,
+                Icon::Pause,
+                Color32::WHITE,
+            );
+            painter.text(
+                img.center() + egui::vec2(0.0, 30.0),
+                Align2::CENTER_CENTER,
+                "PAUSED",
+                egui::FontId::proportional(20.0),
+                Color32::from_white_alpha(220),
+            );
+        }
+        // Znaczek prędkości w rogu, gdy działa turbo.
+        if speed != 1 {
+            let label = if speed == 0 {
+                "MAX".to_owned()
+            } else {
+                format!("×{speed}")
+            };
+            let pill = egui::Rect::from_min_size(
+                img.right_top() + egui::vec2(-78.0, 10.0),
+                Vec2::new(68.0, 26.0),
+            );
+            painter.rect_filled(pill, 13.0, Color32::from_black_alpha(170));
+            painter.rect_stroke(
+                pill,
+                13.0,
+                egui::Stroke::new(1.0, ACCENT),
+                egui::StrokeKind::Inside,
+            );
+            widgets::paint_icon(
+                painter,
+                pill.left_center() + egui::vec2(17.0, 0.0),
+                16.0,
+                Icon::Fast,
+                ACCENT,
+            );
+            painter.text(
+                pill.right_center() - egui::vec2(10.0, 0.0),
+                Align2::RIGHT_CENTER,
+                label,
+                egui::FontId::proportional(13.0),
+                ACCENT,
+            );
+        }
+        if recording {
+            let pill = egui::Rect::from_min_size(
+                img.left_top() + egui::vec2(10.0, 10.0),
+                Vec2::new(96.0, 26.0),
+            );
+            painter.rect_filled(pill, 13.0, Color32::from_black_alpha(170));
+            let blink = 0.55 + 0.45 * (ui.input(|i| i.time) as f32 * 5.0).sin();
+            painter.circle_filled(
+                pill.left_center() + egui::vec2(15.0, 0.0),
+                5.5,
+                widgets::REC_RED.gamma_multiply(blink),
+            );
+            painter.text(
+                pill.right_center() - egui::vec2(10.0, 0.0),
+                Align2::RIGHT_CENTER,
+                widgets::format_clock(rec_frames),
+                egui::FontId::monospace(13.0),
+                Color32::WHITE,
+            );
+        }
+        if rewinding {
+            painter.text(
+                img.left_bottom() + egui::vec2(10.0, -10.0),
+                Align2::LEFT_BOTTOM,
+                "rewind",
+                egui::FontId::proportional(16.0),
+                VIOLET,
+            );
+        }
+        // Dwuklik na obrazie przełącza pełny ekran.
+        if ui
+            .interact(img, egui::Id::NULL.with("screen"), egui::Sense::click())
+            .double_clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.set_fullscreen(&ctx, !self.fullscreen);
+        }
+    }
+
+    /// Pływający pasek sterowania w pełnym ekranie – widoczny tylko po ruchu myszy.
+    fn fullscreen_hud(&mut self, ctx: &egui::Context) {
+        if self.last_move.elapsed() >= HUD_TIME {
+            ctx.output_mut(|o| o.cursor_icon = egui::CursorIcon::None);
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(200));
+        let Some(shared) = self.emu.as_ref().map(|e| e.shared.clone()) else {
+            return;
+        };
+        let (paused, recording) = (shared.paused.load(Relaxed), shared.recording.load(Relaxed));
+        egui::Area::new(egui::Id::NULL.with("fs_hud"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, -26.0])
+            .show(ctx, |ui| {
+                egui::Frame::new()
+                    .fill(Color32::from_rgba_unmultiplied(8, 10, 14, 215))
+                    .stroke(egui::Stroke::new(1.0, theme::LINE))
+                    .corner_radius(20.0)
+                    .inner_margin(egui::Margin::symmetric(14, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            let b = 38.0;
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                if paused { Icon::Play } else { Icon::Pause },
+                                paused,
+                                None,
+                                "Pause (P)",
+                            )
+                            .clicked()
+                            {
+                                self.toggle_pause();
+                            }
+                            if widgets::icon_button(ui, b, Icon::Reset, false, None, "Reset (F2)")
+                                .clicked()
+                            {
+                                self.send(Cmd::Reset);
+                            }
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                Icon::Fast,
+                                self.turbo_latch,
+                                None,
+                                "Turbo (Space)",
+                            )
+                            .clicked()
+                            {
+                                self.turbo_latch = !self.turbo_latch;
+                            }
+                            ui.separator();
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                Icon::Camera,
+                                false,
+                                None,
+                                "Screenshot (F12)",
+                            )
+                            .clicked()
+                            {
+                                self.send(Cmd::Screenshot(screenshot_dir()));
+                            }
+                            let rec_icon = if recording { Icon::Stop } else { Icon::Record };
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                rec_icon,
+                                recording,
+                                Some(widgets::REC_RED),
+                                if recording {
+                                    "Stop recording (F8)"
+                                } else {
+                                    "Record (F8)"
+                                },
+                            )
+                            .clicked()
+                            {
+                                self.toggle_recording();
+                            }
+                            if recording {
+                                ui.label(
+                                    RichText::new(widgets::format_clock(
+                                        shared.rec_frames.load(Relaxed),
+                                    ))
+                                    .monospace()
+                                    .color(widgets::REC_RED),
+                                );
+                            }
+                            let mic_on = shared.mic_on.load(Relaxed);
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                if mic_on { Icon::Mic } else { Icon::MicOff },
+                                mic_on,
+                                Some(widgets::REC_RED),
+                                if mic_on {
+                                    "Mute microphone (F7)"
+                                } else {
+                                    "Unmute microphone (F7)"
+                                },
+                            )
+                            .clicked()
+                            {
+                                self.toggle_mic();
+                            }
+                            ui.separator();
+                            let muted = self.cfg.muted;
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                if muted { Icon::Mute } else { Icon::Speaker },
+                                muted,
+                                Some(WARN),
+                                "Mute (M)",
+                            )
+                            .clicked()
+                            {
+                                self.set_muted(!muted);
+                            }
+                            let mut v = self.cfg.volume;
+                            if widgets::volume_bar(ui, 110.0, &mut v, 1.5, muted) {
+                                self.set_volume(v);
+                            }
+                            ui.separator();
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                Icon::Restore,
+                                false,
+                                None,
+                                "Leave fullscreen (Esc)",
+                            )
+                            .clicked()
+                            {
+                                self.set_fullscreen(ctx, false);
+                            }
+                        });
+                    });
+            });
+    }
+
+    fn toggle_mic(&mut self) {
+        let Some(e) = &self.emu else { return };
+        let on = !e.shared.mic_on.load(Relaxed);
+        self.send(Cmd::SetMic(on));
+    }
+
+    fn set_mic_gain(&mut self, g: f32) {
+        self.cfg.mic_gain = g;
+        if let Some(e) = &self.emu {
+            e.shared.mic_gain_milli.store((g * 1000.0) as u32, Relaxed);
+        }
+    }
+
+    fn toggle_recording(&mut self) {
+        let Some(e) = &self.emu else { return };
+        if e.shared.recording.load(Relaxed) {
+            self.send(Cmd::StopRecording);
+            return;
+        }
+        let stem: String = self
+            .rom_name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = video_dir().join(format!(
+            "{stem}-{}.avi",
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        ));
+        self.send(Cmd::StartRecording(path, self.cfg.record_scale));
+    }
+
+    fn welcome(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let mut open: Option<PathBuf> = None;
+        // Tło: delikatny gradient i poświata za logo.
+        let full = ui.max_rect();
+        widgets::gradient_rect(
+            ui.painter(),
+            full,
+            theme::BG,
+            widgets::mix(theme::BG, VIOLET, 0.12),
+        );
+        let glow_center = egui::pos2(
+            full.center().x,
+            full.top() + (full.height() * 0.2).clamp(110.0, 190.0),
+        );
+        widgets::paint_glow(ui.painter(), glow_center, 300.0, ACCENT, 70);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space((ui.available_height() * 0.06).clamp(16.0, 70.0));
+                    let (logo, _) =
+                        ui.allocate_exact_size(Vec2::new(130.0, 118.0), egui::Sense::hover());
+                    widgets::paint_logo(ui.painter(), logo.center(), 54.0);
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new("KVARZ")
+                            .size(48.0)
+                            .strong()
+                            .color(theme::TEXT)
+                            .extra_letter_spacing(12.0),
+                    );
+                    ui.label(
+                        RichText::new("Game Boy Advance emulator")
+                            .size(16.0)
+                            .color(MUTED),
+                    );
+                    ui.add_space(22.0);
+                    let open_btn = egui::Button::new(
+                        RichText::new("Open ROM…")
+                            .size(17.0)
+                            .strong()
+                            .color(Color32::BLACK),
+                    )
+                    .fill(ACCENT)
+                    .corner_radius(12.0);
+                    if ui
+                        .add_sized([280.0, 48.0], open_btn)
+                        .on_hover_text("Ctrl+O")
+                        .clicked()
+                    {
+                        self.pick_rom(&ctx);
+                    }
+                    ui.add_space(14.0);
+                    // Strefa upuszczania z przerywaną ramką.
+                    let (zone, _) =
+                        ui.allocate_exact_size(Vec2::new(480.0, 54.0), egui::Sense::hover());
+                    let dash = egui::Stroke::new(1.2, theme::ACCENT_DIM);
+                    let outline = [
+                        zone.left_top(),
+                        zone.right_top(),
+                        zone.right_bottom(),
+                        zone.left_bottom(),
+                        zone.left_top(),
+                    ];
+                    ui.painter()
+                        .extend(egui::Shape::dashed_line(&outline, dash, 7.0, 6.0));
+                    ui.painter().text(
+                        zone.center(),
+                        Align2::CENTER_CENTER,
+                        "or drag a .gba or .zip file onto this window",
+                        egui::FontId::proportional(14.0),
+                        MUTED,
+                    );
+                    if let Some(err) = self.error.clone() {
+                        ui.add_space(16.0);
+                        egui::Frame::new()
+                            .fill(Color32::from_rgb(0x2A, 0x16, 0x1B))
+                            .stroke(egui::Stroke::new(1.0, ERROR))
+                            .corner_radius(10.0)
+                            .inner_margin(14.0)
+                            .show(ui, |ui| {
+                                ui.set_max_width(460.0);
+                                ui.label(
+                                    RichText::new("Can't start the game").color(ERROR).strong(),
+                                );
+                                ui.label(err);
+                            });
+                    }
+                    if !self.cfg.recent.is_empty() {
+                        ui.add_space(26.0);
+                        ui.label(
+                            RichText::new("RECENT GAMES")
+                                .small()
+                                .color(MUTED)
+                                .extra_letter_spacing(1.5),
+                        );
+                        ui.add_space(6.0);
+                        for p in self.cfg.recent.clone() {
+                            let name = p
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("?")
+                                .to_owned();
+                            let dir = p
+                                .parent()
+                                .map(|d| d.display().to_string())
+                                .unwrap_or_default();
+                            let exists = p.exists();
+                            let (rect, resp) = ui
+                                .allocate_exact_size(Vec2::new(480.0, 60.0), egui::Sense::click());
+                            let hot = resp.hovered() && exists;
+                            let painter = ui.painter();
+                            painter.rect_filled(rect, 12.0, if hot { CARD_HOVER } else { CARD });
+                            painter.rect_stroke(
+                                rect,
+                                12.0,
+                                egui::Stroke::new(
+                                    1.0,
+                                    if hot {
+                                        ACCENT_DIM
+                                    } else {
+                                        Color32::from_rgb(0x26, 0x2B, 0x38)
+                                    },
+                                ),
+                                egui::StrokeKind::Inside,
+                            );
+                            let badge = egui::Rect::from_min_size(
+                                rect.left_top() + egui::vec2(10.0, 10.0),
+                                Vec2::splat(40.0),
+                            );
+                            widgets::paint_badge(painter, badge, &name, &widgets::initials(&name));
+                            let color = if exists { theme::TEXT } else { MUTED };
+                            painter.text(
+                                rect.left_top() + egui::vec2(62.0, 12.0),
+                                Align2::LEFT_TOP,
+                                ellipsize(&name, 40),
+                                egui::FontId::proportional(15.5),
+                                color,
+                            );
+                            let sub = if !exists {
+                                "file not found".to_owned()
+                            } else if dir.is_empty() {
+                                "working directory".to_owned()
+                            } else {
+                                clip(&dir, 58)
+                            };
+                            painter.text(
+                                rect.left_top() + egui::vec2(62.0, 34.0),
+                                Align2::LEFT_TOP,
+                                sub,
+                                egui::FontId::proportional(12.0),
+                                MUTED,
+                            );
+                            if hot {
+                                widgets::paint_icon(
+                                    painter,
+                                    rect.right_center() - egui::vec2(26.0, 0.0),
+                                    22.0,
+                                    Icon::Play,
+                                    ACCENT,
+                                );
+                            }
+                            if resp.clicked() && exists {
+                                open = Some(p);
+                            }
+                        }
+                    }
+                    ui.add_space(28.0);
+                    ui.horizontal_wrapped(|ui| {
+                        // Podpowiedzi klawiszy w „chipach”, wyśrodkowane przez stały odstęp.
+                        let hints = [
+                            ("X / Z", "A / B"),
+                            ("Enter", "Start"),
+                            ("Space", "turbo"),
+                            ("F5 / F9", "save / load"),
+                            ("R", "rewind"),
+                        ];
+                        let total: f32 = 790.0;
+                        ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
+                        for (k, v) in hints {
+                            widgets::keycap(ui, k);
+                            ui.label(RichText::new(v).small().color(MUTED));
+                            ui.add_space(6.0);
+                        }
+                    });
+                });
+            });
+        if let Some(p) = open {
+            self.open_rom(&ctx, &p);
+        }
+    }
+
+    fn toasts(&mut self, ctx: &egui::Context) {
+        self.toasts.retain(|t| t.born.elapsed() < TOAST_TIME);
+        if self.toasts.is_empty() {
+            return;
+        }
+        // W pełnym ekranie pływający pasek zajmuje dół, więc komunikaty idą wyżej.
+        let lift = if self.fullscreen { -110.0 } else { -44.0 };
+        egui::Area::new(egui::Id::unique("toasts"))
+            .anchor(Align2::CENTER_BOTTOM, [0.0, lift])
+            .interactable(false)
+            .show(ctx, |ui| {
+                for t in self.toasts.iter().rev().take(4).rev() {
+                    let age = t.born.elapsed().as_secs_f32();
+                    let fade = (1.0 - ((age - 2.2) / 0.6).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+                    egui::Frame::new()
+                        .fill(Color32::from_rgba_unmultiplied(
+                            0x10,
+                            0x13,
+                            0x1A,
+                            (235.0 * fade) as u8,
+                        ))
+                        .stroke(egui::Stroke::new(
+                            1.0,
+                            Color32::from_rgba_unmultiplied(0x3F, 0xD0, 0xC9, (140.0 * fade) as u8),
+                        ))
+                        .corner_radius(10.0)
+                        .inner_margin(egui::Margin::symmetric(14, 8))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(&t.text).color(
+                                Color32::from_rgba_unmultiplied(
+                                    0xE6,
+                                    0xE9,
+                                    0xF0,
+                                    (255.0 * fade) as u8,
+                                ),
+                            ));
+                        });
+                }
+            });
+        ctx.request_repaint_after(Duration::from_millis(60));
+    }
+
+    fn windows(&mut self, ctx: &egui::Context) {
+        // Wysokie okna (ustawienia, pomoc) przewijają się, zamiast wychodzić poza ekran.
+        let win_max = (ctx.content_rect().height() - 120.0).max(260.0);
+        let mut settings = self.win.settings;
+        egui::Window::new("Settings")
+            .open(&mut settings)
+            .default_width(400.0)
+            .default_pos([40.0, 60.0])
+            .resizable(false)
+            .scroll([false, true])
+            .max_height(win_max)
+            .show(ctx, |ui| self.settings_ui(ui));
+        self.win.settings = settings;
+
+        let mut help = self.win.help;
+        egui::Window::new("Controls")
+            .open(&mut help)
+            .default_pos([470.0, 80.0])
+            .resizable(false)
+            .scroll([false, true])
+            .max_height(win_max)
+            .show(ctx, help_ui);
+        self.win.help = help;
+
+        let mut about = self.win.about;
+        egui::Window::new("About")
+            .open(&mut about)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    let (logo, _) =
+                        ui.allocate_exact_size(Vec2::new(70.0, 64.0), egui::Sense::hover());
+                    widgets::paint_logo(ui.painter(), logo.center(), 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Kvarz").size(26.0).strong().color(ACCENT));
+                        ui.label(
+                            RichText::new(format!("version {}", env!("CARGO_PKG_VERSION")))
+                                .small()
+                                .color(MUTED),
+                        );
+                    });
+                });
+                ui.add_space(4.0);
+                ui.label("A Game Boy Advance emulator written in Rust.");
+                ui.label(
+                    RichText::new(
+                        "No-unsafe core · ARM7TDMI · mid-scanline PPU\nDMA · APU · saves · rewind",
+                    )
+                    .color(MUTED)
+                    .small(),
+                );
+            });
+        self.win.about = about;
+
+        let mut layers = self.win.layers;
+        egui::Window::new("Picture layers")
+            .open(&mut layers)
+            .default_pos([90.0, 110.0])
+            .resizable(false)
+            .show(ctx, |ui| self.layers_ui(ui));
+        self.win.layers = layers;
+
+        let need_debug = self.win.cpu || self.win.palette || self.win.tiles;
+        let Some(e) = &self.emu else {
+            self.win.cpu = false;
+            self.win.palette = false;
+            self.win.tiles = false;
+            return;
+        };
+        e.shared.debug_on.store(need_debug, Relaxed);
+        if need_debug {
+            let shared = e.shared.clone();
+            debug::show(
+                ctx,
+                &shared,
+                &mut self.debug_view,
+                [
+                    &mut self.win.cpu,
+                    &mut self.win.palette,
+                    &mut self.win.tiles,
+                ],
+            );
+        }
+    }
+
+    fn layers_ui(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("Hide PPU layers – for diagnosing graphics")
+                .small()
+                .color(MUTED),
+        );
+        for (name, bit) in [
+            ("Background BG0", 8),
+            ("Background BG1", 9),
+            ("Background BG2", 10),
+            ("Background BG3", 11),
+            ("Sprites (OBJ)", 12),
+        ] {
+            let mut on = self.layers >> bit & 1 != 0;
+            if ui.checkbox(&mut on, name).changed() {
+                self.layers = (self.layers & !(1 << bit)) | (u16::from(on) << bit);
+                if let Some(e) = &self.emu {
+                    e.shared.layers.store(self.layers, Relaxed);
+                }
+            }
+        }
+        if ui.button("Show all").clicked() {
+            self.layers = 0x1F00;
+            if let Some(e) = &self.emu {
+                e.shared.layers.store(self.layers, Relaxed);
+            }
+        }
+    }
+
+    fn settings_ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(400.0);
+        widgets::caption(ui, "VIDEO");
+        widgets::card(ui, |ui| {
+            widgets::toggle_row(
+                ui,
+                "Integer scaling only",
+                Some("always a whole multiple of 240×160"),
+                &mut self.cfg.integer_scale,
+            );
+            ui.separator();
+            widgets::toggle_row(
+                ui,
+                "Smoothing",
+                Some("plain linear filter – blurs pixels"),
+                &mut self.cfg.smooth,
+            );
+            ui.separator();
+            widgets::toggle_row(
+                ui,
+                "Ambient background",
+                Some("colours from the picture instead of black around the game"),
+                &mut self.cfg.ambient,
+            );
+            ui.separator();
+            let mut color = self.cfg.color_correction;
+            if widgets::toggle_row(
+                ui,
+                "LCD colour correction",
+                Some("colours like the GBA's screen"),
+                &mut color,
+            ) {
+                self.set_color(color);
+            }
+            ui.separator();
+            let mut blend = self.cfg.frame_blend;
+            if widgets::toggle_row(
+                ui,
+                "Frame blending",
+                Some("imitates LCD ghosting"),
+                &mut blend,
+            ) {
+                self.set_blend(blend);
+            }
+        });
+        ui.add_space(6.0);
+        widgets::caption(ui, "RECORDING");
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Picture scale");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::segmented(
+                        ui,
+                        &mut self.cfg.record_scale,
+                        &[(1, "×1"), (2, "×2"), (3, "×3"), (4, "×4")],
+                    );
+                });
+            });
+            ui.label(
+                RichText::new(format!(
+                    "{}×{} px · AVI file in the Videos/Kvarz folder",
+                    WIDTH as u32 * self.cfg.record_scale,
+                    HEIGHT as u32 * self.cfg.record_scale
+                ))
+                .small()
+                .color(MUTED),
+            );
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label("Microphone level");
+                    ui.label(
+                        RichText::new("switch the microphone on with the button next to Record")
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("{:.0}%", self.cfg.mic_gain * 100.0));
+                    let mut g = self.cfg.mic_gain;
+                    if widgets::volume_bar(ui, 150.0, &mut g, 2.0, false) {
+                        self.set_mic_gain(g);
+                    }
+                });
+            });
+        });
+        ui.add_space(6.0);
+        widgets::caption(ui, "SOUND");
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Game volume");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(format!("{:.0}%", self.cfg.volume * 100.0));
+                    let mut v = self.cfg.volume;
+                    if widgets::volume_bar(ui, 150.0, &mut v, 1.5, self.cfg.muted) {
+                        self.set_volume(v);
+                    }
+                });
+            });
+            ui.separator();
+            let mut muted = self.cfg.muted;
+            if widgets::toggle_row(ui, "Mute", None, &mut muted) {
+                self.set_muted(muted);
+            }
+        });
+        ui.add_space(6.0);
+        widgets::caption(ui, "EMULATION");
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Turbo speed");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    widgets::segmented(
+                        ui,
+                        &mut self.cfg.turbo_speed,
+                        &[(2, "×2"), (4, "×4"), (8, "×8"), (16, "×16"), (0, "MAX")],
+                    );
+                });
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label("BIOS");
+                    let text = self
+                        .cfg
+                        .bios
+                        .as_ref()
+                        .map(|p| clip(&p.display().to_string(), 30))
+                        .unwrap_or_else(|| "built-in (HLE)".into());
+                    ui.label(RichText::new(text).small().color(MUTED));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.cfg.bios.is_some() && ui.button("Remove").clicked() {
+                        self.cfg.bios = None;
+                    }
+                    if ui.button("Choose…").clicked()
+                        && let Some(p) = rfd::FileDialog::new()
+                            .set_title("GBA BIOS file")
+                            .pick_file()
+                    {
+                        self.cfg.bios = Some(p);
+                    }
+                });
+            });
+            ui.separator();
+            widgets::toggle_row(
+                ui,
+                "Skip the logo animation",
+                Some("with a real BIOS; a BIOS change applies when the game is reopened"),
+                &mut self.cfg.skip_intro,
+            );
+        });
+        ui.add_space(10.0);
+        if widgets::primary_button(ui, "Save settings").clicked() {
+            self.cfg.save();
+            self.toast("Settings saved");
+        }
+    }
+
+    fn drop_overlay(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("drop"),
+        ));
+        painter.rect_filled(screen, 0.0, Color32::from_black_alpha(190));
+        painter.rect_stroke(
+            screen.shrink(24.0),
+            18.0,
+            egui::Stroke::new(3.0, ACCENT),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            screen.center(),
+            Align2::CENTER_CENTER,
+            "Drop the ROM here",
+            egui::FontId::proportional(32.0),
+            ACCENT,
+        );
+    }
+
+    fn ui_screenshot(&mut self, ctx: &egui::Context) {
+        let Some((path, after)) = self.ui_shot.clone() else {
+            return;
+        };
+        self.ui_frames += 1;
+        if !self.shot_requested && self.ui_frames >= after {
+            self.shot_requested = true;
+            let slot = self.shot_slot.clone();
+            ctx.request_screenshot(move |img| {
+                if let Ok(mut s) = slot.lock() {
+                    *s = Some(img);
+                }
+            });
+        }
+        let taken = self.shot_slot.lock().ok().and_then(|mut s| s.take());
+        if let Some(img) = taken {
+            let [w, h] = img.resolution();
+            let pixels: Vec<u32> = img
+                .pixels()
+                .iter()
+                .map(|c| (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32)
+                .collect();
+            match std::fs::write(&path, png::encode(&pixels, w, h, 1)) {
+                Ok(()) => eprintln!("window screenshot saved: {}", path.display()),
+                Err(e) => eprintln!("window screenshot failed: {e}"),
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_events(&ctx);
+        self.keyboard(&ctx);
+        for f in ctx.input(|i| i.raw.dropped_files.clone()) {
+            let p = f.path().to_path_buf();
+            self.open_rom(&ctx, &p);
+        }
+        self.update_texture(&ctx);
+
+        if ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed()) {
+            self.last_move = Instant::now();
+        }
+        // W pełnym ekranie zostaje tylko obraz (i pływający pasek po ruchu myszy).
+        if !self.fullscreen {
+            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            egui::Panel::bottom("status")
+                .exact_size(34.0)
+                .show(ui, |ui| self.status_bar(ui));
+            if self.emu.is_some() && self.cfg.show_side_panel {
+                egui::Panel::right("side")
+                    .exact_size(272.0)
+                    .show(ui, |ui| self.side_panel(ui));
+            }
+        }
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme::BG))
+            .show(ui, |ui| {
+                if self.emu.is_some() {
+                    self.game_view(ui);
+                } else {
+                    self.welcome(ui);
+                }
+            });
+        if self.fullscreen && self.emu.is_some() {
+            self.fullscreen_hud(&ctx);
+        }
+        self.windows(&ctx);
+        self.toasts(&ctx);
+        self.drop_overlay(&ctx);
+        self.ui_screenshot(&ctx);
+
+        // Tytuł okna: nazwa gry i FPS.
+        let title = match &self.emu {
+            Some(e) => format!(
+                "Kvarz – {} · {:.0} FPS",
+                self.rom_name,
+                e.shared.fps10.load(Relaxed) as f32 / 10.0
+            ),
+            None => "Kvarz".to_owned(),
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.cfg.save();
+        self.emu = None; // zamyka wątek i zapisuje pamięć gry
+    }
+}
+
+fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    widgets::caption(ui, title);
+    widgets::card(ui, add);
+    ui.add_space(6.0);
+}
+
+fn help_ui(ui: &mut egui::Ui) {
+    let rows: [(&str, &str); 20] = [
+        ("Arrows", "D-pad"),
+        ("X / Z", "A / B"),
+        ("A / S", "L / R"),
+        ("Enter / Backspace", "Start / Select"),
+        ("P / N", "pause / frame advance"),
+        ("Space", "turbo (toggle)"),
+        ("Tab / Shift", "turbo (hold)"),
+        ("R", "rewind (hold)"),
+        ("F2", "reset"),
+        ("F5 / F9", "save / load state"),
+        ("1–9", "choose slot"),
+        ("F12", "screenshot"),
+        ("F8", "video recording (AVI)"),
+        ("F7", "microphone in recordings"),
+        ("F11", "fullscreen (or double-click; Esc leaves)"),
+        ("F1", "side panel"),
+        ("C / B", "LCD colour correction / frame blending"),
+        ("M", "mute"),
+        ("F3", "cheat codes"),
+        ("Ctrl+O", "open ROM"),
+    ];
+    ui.spacing_mut().interact_size.y = 20.0;
+    egui::Grid::new("help").spacing([20.0, 5.0]).show(ui, |ui| {
+        for (k, v) in rows {
+            widgets::keycap(ui, k);
+            ui.label(RichText::new(v).color(theme::TEXT));
+            ui.end_row();
+        }
+    });
+    ui.add_space(8.0);
+    ui.label(
+        RichText::new("Gamepads work automatically (Nintendo layout: East = A, South = B).")
+            .small()
+            .color(MUTED),
+    );
+}
+
+/// Współczynnik tekstury dla ostrego skalowania przy skali ekranowej `s` (nie-pomniejszanie):
+/// skala całkowita → bez powiększania (czysty najbliższy sąsiad), ułamkowa → najbliższa większa
+/// całkowita (do 5×), a resztę dociąga filtr liniowy.
+fn sharp_factor(s: f32) -> (usize, bool) {
+    if s <= 1.0 || (s - s.round()).abs() < 0.01 {
+        (1, false)
+    } else {
+        ((s.ceil() as usize).min(5), true)
+    }
+}
+
+/// Powiększa obraz RGBA `w`×`h` całkowitą wielokrotnością `k` (najbliższy sąsiad).
+fn upscale_rgba(rgba: &[u8], w: usize, h: usize, k: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w * h * k * k * 4);
+    let mut row = Vec::with_capacity(w * k * 4);
+    for y in 0..h {
+        row.clear();
+        for px in rgba[y * w * 4..(y + 1) * w * 4].as_chunks::<4>().0 {
+            for _ in 0..k {
+                row.extend_from_slice(px);
+            }
+        }
+        for _ in 0..k {
+            out.extend_from_slice(&row);
+        }
+    }
+    out
+}
+
+/// Uśrednia klatkę (0x00RRGGBB) do siatki [`AMBIENT_W`]×[`AMBIENT_H`] i zwraca ją jako RGBA.
+fn ambient_cells(frame: &[u32]) -> Vec<u8> {
+    let mut sum = vec![[0u32; 3]; AMBIENT_W * AMBIENT_H];
+    for (i, &p) in frame.iter().enumerate().take(WIDTH * HEIGHT) {
+        let cell = (i / WIDTH / 10) * AMBIENT_W + (i % WIDTH) / 10;
+        sum[cell][0] += p >> 16 & 0xFF;
+        sum[cell][1] += p >> 8 & 0xFF;
+        sum[cell][2] += p & 0xFF;
+    }
+    sum.iter()
+        .flat_map(|c| {
+            [
+                (c[0] / 100) as u8,
+                (c[1] / 100) as u8,
+                (c[2] / 100) as u8,
+                255,
+            ]
+        })
+        .collect()
+}
+
+/// Pigułka z krótkim napisem w kolorze stanu.
+fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(
+            color.r(),
+            color.g(),
+            color.b(),
+            34,
+        ))
+        .stroke(egui::Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 140),
+        ))
+        .corner_radius(9.0)
+        .inner_margin(egui::Margin::symmetric(9, 1))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).small().strong().color(color));
+        });
+}
+
+/// Otwiera folder w menedżerze plików systemu.
+fn open_folder(dir: &Path) {
+    let cmd = if cfg!(target_os = "windows") {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    let _ = std::process::Command::new(cmd).arg(dir).spawn();
+}
+
+/// Katalog na nagrania: Wideo użytkownika (`Videos/Kvarz`).
+fn video_dir() -> PathBuf {
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(h) = std::env::var_os(var) {
+            return PathBuf::from(h).join("Videos").join("Kvarz");
+        }
+    }
+    PathBuf::from("recordings")
+}
+
+/// Katalog na zrzuty ekranu: Obrazy użytkownika, a w razie braku bieżący katalog.
+fn screenshot_dir() -> PathBuf {
+    for var in ["USERPROFILE", "HOME"] {
+        if let Some(h) = std::env::var_os(var) {
+            let pics = PathBuf::from(h).join("Pictures");
+            if pics.is_dir() {
+                return pics;
+            }
+        }
+    }
+    PathBuf::from(".")
+}
+
+fn format_age(t: SystemTime) -> String {
+    match SystemTime::now().duration_since(t) {
+        Ok(d) if d.as_secs() < 60 => "just now".into(),
+        Ok(d) if d.as_secs() < 3600 => format!("{} min ago", d.as_secs() / 60),
+        Ok(d) if d.as_secs() < 86400 => format!("{} h ago", d.as_secs() / 3600),
+        Ok(d) => format!("{} d ago", d.as_secs() / 86400),
+        Err(_) => "in the future".into(),
+    }
+}
+
+/// Skraca długą ścieżkę od lewej: `…końcówka`.
+/// Skraca tekst od końca (zachowuje początek), np. tytuł gry.
+fn ellipsize(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_owned();
+    }
+    let head: String = s.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", head.trim_end())
+}
+
+fn clip(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max {
+        s.to_owned()
+    } else {
+        format!(
+            "…{}",
+            chars[chars.len() - (max - 1)..].iter().collect::<String>()
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sharp_scaling_picks_integer_factor_for_fractional_scales() {
+        assert_eq!(sharp_factor(1.0), (1, false));
+        assert_eq!(
+            sharp_factor(4.0),
+            (1, false),
+            "skala całkowita: czysty najbliższy sąsiad"
+        );
+        assert_eq!(
+            sharp_factor(6.75),
+            (5, true),
+            "1080p: powiększ 5×, resztę dociągnij liniowo (limit 5)"
+        );
+        assert_eq!(sharp_factor(2.4), (3, true));
+    }
+
+    #[test]
+    fn upscale_repeats_each_pixel() {
+        let rgba = [1, 2, 3, 255, 4, 5, 6, 255]; // 2×1
+        let big = upscale_rgba(&rgba, 2, 1, 2);
+        assert_eq!(big.len(), 4 * 2 * 4);
+        assert_eq!(&big[..8], &[1, 2, 3, 255, 1, 2, 3, 255]);
+        assert_eq!(&big[16..24], &big[..8], "drugi wiersz powtarza pierwszy");
+    }
+
+    #[test]
+    fn ambient_averages_blocks() {
+        let mut frame = vec![0u32; WIDTH * HEIGHT];
+        for y in 0..10 {
+            for x in 0..10 {
+                frame[y * WIDTH + x] = 0x00C8_6432; // lewy górny blok
+            }
+        }
+        let cells = ambient_cells(&frame);
+        assert_eq!(cells.len(), AMBIENT_W * AMBIENT_H * 4);
+        assert_eq!(&cells[..4], &[0xC8, 0x64, 0x32, 255]);
+        assert_eq!(&cells[4..8], &[0, 0, 0, 255], "sąsiedni blok jest czarny");
+    }
+
+    #[test]
+    fn video_dir_ends_in_kvarz() {
+        assert!(video_dir().ends_with("Kvarz") || video_dir().ends_with("recordings"));
+    }
+
+    #[test]
+    fn ellipsize_keeps_the_head() {
+        assert_eq!(ellipsize("Krótki", 10), "Krótki");
+        assert_eq!(ellipsize("Pokemon FireRed Version", 10), "Pokemon F…");
+    }
+
+    #[test]
+    fn clip_keeps_the_tail_of_long_paths() {
+        assert_eq!(clip("abc", 10), "abc");
+        assert_eq!(clip("0123456789", 5), "…6789");
+        assert_eq!(clip("żółćżółć", 4).chars().count(), 4);
+    }
+
+    #[test]
+    fn age_is_human_readable() {
+        let now = SystemTime::now();
+        assert_eq!(format_age(now), "just now");
+        assert!(format_age(now - Duration::from_secs(300)).contains("min"));
+        assert!(format_age(now - Duration::from_secs(7200)).contains(" h ago"));
+        assert!(format_age(now - Duration::from_secs(200_000)).contains(" d ago"));
+    }
+}
