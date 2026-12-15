@@ -6,7 +6,7 @@
 
 ### A clean, fast Game Boy Advance emulator written in 100 % safe Rust
 
-Sharp pixels · rewind · gameplay recording with optional mic · saves from other emulators · remappable keys
+Sharp pixels · rewind · gameplay recording with optional mic · saves from other emulators · remappable keys · 10 languages
 
 [![CI](https://github.com/dxavvv/kvarz-gba/actions/workflows/ci.yml/badge.svg)](https://github.com/dxavvv/kvarz-gba/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/dxavvv/kvarz-gba?include_prereleases&color=3fd0c4)](https://github.com/dxavvv/kvarz-gba/releases/latest)
@@ -43,6 +43,7 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 | 💾 **Saves from other emulators** | Battery saves from mGBA, VBA/VBA-M, No$GBA, DeSmuME, RetroArch and flashcarts are recognised ([details](#save-files)). |
 | ⌨ **Remappable keys** | Every console button and shortcut can be rebound; clashes are swapped automatically. Gamepads work out of the box. |
 | 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. GameShark / Action Replay raw codes. |
+| 🌍 **10 languages** | English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska and Polski — switch any time from *View → Language*, *Settings*, or the start screen; the [website](https://dxavvv.github.io/kvarz-gba/) has the same switcher. |
 | 🖥 **Polished UI** | Start screen with recent games, side panel, fullscreen with a floating HUD, settings, built-in CPU / palette / VRAM-tile / layer inspectors. |
 | 🦀 **Readable code** | Zero `unsafe` in the whole workspace, a platform-independent core, 200+ unit tests, hardware-test integration. |
 
@@ -185,7 +186,8 @@ Conformance ROMs and hardware tests are opt-in via environment variables; see [d
 crates/
 ├─ gba-core/        the emulator core — CPU, bus, PPU, APU, cartridge, saves, BIOS (no unsafe, no platform deps)
 └─ kvarz-desktop/   the `kvarz` app — egui UI, audio, gamepads, recording, microphone
-site/               the GitHub Pages website (static, English)
+site/               the GitHub Pages website (static; English by default, 10 languages via a switcher)
+tools/              helper scripts (CJK font subsetting, website translation check)
 docs/               architecture notes
 ```
 
@@ -212,7 +214,7 @@ Copyright (C) 2026 dxavvv.
 
 Kvarz is free software licensed under the **GNU General Public License, version 3** ([LICENSE](LICENSE)). You may use, study, modify and share it, but anyone who distributes a modified version (or a program built on Kvarz) must publish the complete source under the same license and keep the copyright notices.
 
-Third-party crates ([egui](https://github.com/emilk/egui), [cpal](https://github.com/RustAudio/cpal), [gilrs](https://gitlab.com/gilrs-project/gilrs), [rfd](https://github.com/PolyMeilex/rfd), [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder), [zip](https://github.com/zip-rs/zip2), [chrono](https://github.com/chronotope/chrono)) keep their own (GPL-compatible) licenses; `gilrs` is MPL-2.0. egui bundles fonts under their own permissive licenses.
+Third-party crates ([egui](https://github.com/emilk/egui), [cpal](https://github.com/RustAudio/cpal), [gilrs](https://gitlab.com/gilrs-project/gilrs), [rfd](https://github.com/PolyMeilex/rfd), [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder), [zip](https://github.com/zip-rs/zip2), [chrono](https://github.com/chronotope/chrono)) keep their own (GPL-compatible) licenses; `gilrs` is MPL-2.0. egui bundles fonts under their own permissive licenses, and a small subset of [Noto Sans SC](https://github.com/notofonts/noto-cjk) (SIL Open Font License 1.1, see [crates/kvarz-desktop/assets/OFL.txt](crates/kvarz-desktop/assets/OFL.txt)) is embedded for the Chinese interface.
 
 ## Acknowledgements
 

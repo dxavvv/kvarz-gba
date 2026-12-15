@@ -28,11 +28,16 @@ crates/
       ├─ mic.rs         cpal input (opened only when the microphone is armed)
       ├─ record.rs      encoder thread, resamplers, microphone mixer
       ├─ avi.rs         AVI (MJPEG + PCM) muxer, no external tools
+      ├─ i18n.rs        interface languages: `t("English text")` lookups into lang/strings.tsv
       ├─ widgets.rs     painted icons and the shared widget kit
       └─ theme.rs       colours, radii, spacing — the single source of the look
 ```
 
 The core takes a ROM and button state and returns a 240×160 `0x00RRGGBB` frame plus stereo `f32` audio at 65 536 Hz. Everything else — windows, sound devices, files — lives in the frontend.
+
+## Translations
+
+The English text is the key: the UI calls `t("Open ROM…")` or `tf("Slot {0}", &[&n])` and `lang/strings.tsv` maps it to the other nine languages (columns `en zh es fr it pt de nl sv pl`). A missing entry falls back to English. Unit tests check that every row has all ten columns, that `{N}` parameters match the English text, and that every `t()`/`tf()` literal in the sources has a row (and vice versa), so adding a string without translating it fails `cargo test`. The Chinese glyphs come from a ~70 KB subset of Noto Sans SC (`tools/subset_font.py` rebuilds it from the `zh` column). Core error messages stay in English. The website works the same way: English in `site/index.html`, other languages in `site/translations.js`, verified by `tools/check_site_i18n.js`.
 
 ## Key decisions
 

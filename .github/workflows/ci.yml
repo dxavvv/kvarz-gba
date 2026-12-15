@@ -26,5 +26,8 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
+      - name: Website translations are consistent
+        if: runner.os == 'Linux'
+        run: node tools/check_site_i18n.js
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace

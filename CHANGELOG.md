@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* Interface languages: English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski. Switch from *View → Language*, *Settings* or the start screen (or `--lang xx`); the choice is remembered. The website got the same switcher.
 * Fully remappable keyboard: console buttons and all shortcuts, with swap-on-conflict, saved in `kvarz.ini`. Key hints in menus and tooltips follow the bindings.
 * Roomier side panel: padding around the contents, a divider line from the game view, wider cards, full-width save-state thumbnails, Save/Load buttons above the grid.
 * BIOS: *File → Choose BIOS file…*, clearer settings text, and files that aren't 16 KiB are rejected instead of being loaded.
