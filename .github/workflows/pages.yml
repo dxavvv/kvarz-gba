@@ -1,7 +1,8 @@
 name: Pages
 
 # Publishes the static site in ./site to GitHub Pages on every push to main
-# that touches it. One-time setup: Settings -> Pages -> Source: "GitHub Actions".
+# that touches it. One-time setup: Settings -> Pages -> Source: "GitHub Actions"
+# (do not add GitHub's suggested Jekyll workflow next to this one).
 on:
   push:
     branches: [main]
