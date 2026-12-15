@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream};
 
+use crate::i18n::{t, tf};
+
 /// Najwięcej zbuforowanych próbek (ok. 1 s) – zabezpieczenie, gdyby nikt ich nie odbierał.
 const MAX_BUFFERED_SECONDS: usize = 1;
 
@@ -34,14 +36,14 @@ impl Mic {
         let host = cpal::default_host();
         let device = host
             .default_input_device()
-            .ok_or("no microphone found (check your system sound settings)")?;
+            .ok_or_else(|| t("no microphone found (check your system sound settings)"))?;
         let device_name = device
             .description()
             .map(|d| d.name().to_owned())
-            .unwrap_or_else(|_| "mikrofon".to_owned());
+            .unwrap_or_else(|_| "microphone".to_owned());
         let config = device
             .default_input_config()
-            .map_err(|e| format!("microphone unavailable: {e}"))?;
+            .map_err(|e| tf("microphone unavailable: {0}", &[&e]))?;
         let rate = config.sample_rate();
         let channels = config.channels() as usize;
         let shared = Arc::new(Shared {
@@ -62,10 +64,16 @@ impl Mic {
             SampleFormat::I32 => {
                 build::<i32>(&device, config.into(), channels, cap, shared.clone())
             }
-            other => Err(format!("unsupported microphone sample format: {other:?}")),
+            other => Err(tf(
+                "unsupported microphone sample format: {0}",
+                &[&format!("{other:?}")],
+            )),
         }?;
         stream.play().map_err(|e| {
-            format!("can't start the microphone (is access blocked in the privacy settings?): {e}")
+            tf(
+                "can't start the microphone (is access blocked in the privacy settings?): {0}",
+                &[&e],
+            )
         })?;
         Ok(Self {
             shared,
@@ -135,5 +143,5 @@ where
             |err| eprintln!("microphone stream error: {err}"),
             None,
         )
-        .map_err(|e| format!("can't open the microphone: {e}"))
+        .map_err(|e| tf("can't open the microphone: {0}", &[&e]))
 }

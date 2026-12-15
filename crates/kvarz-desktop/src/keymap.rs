@@ -5,6 +5,8 @@
 use eframe::egui::Key;
 use gba_core::gba::key;
 
+use crate::i18n::t;
+
 /// Akcja, do której można przypisać klawisz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -80,33 +82,33 @@ impl Action {
     /// Nazwa pokazywana w ustawieniach i pomocy.
     pub fn label(self) -> &'static str {
         match self {
-            Action::Up => "D-pad up",
-            Action::Down => "D-pad down",
-            Action::Left => "D-pad left",
-            Action::Right => "D-pad right",
-            Action::A => "A button",
-            Action::B => "B button",
-            Action::L => "L button",
-            Action::R => "R button",
-            Action::Start => "Start",
-            Action::Select => "Select",
-            Action::Pause => "Pause / resume",
-            Action::FrameAdvance => "Frame advance (while paused)",
-            Action::Reset => "Reset",
-            Action::SaveState => "Save state",
-            Action::LoadState => "Load state",
-            Action::Screenshot => "Screenshot",
-            Action::Record => "Start / stop recording",
-            Action::Mic => "Microphone on / muted",
-            Action::Fullscreen => "Fullscreen",
-            Action::SidePanel => "Side panel",
-            Action::ColorCorrection => "LCD colour correction",
-            Action::FrameBlend => "Frame blending",
-            Action::Mute => "Mute sound",
-            Action::Cheats => "Cheats on / off",
-            Action::TurboToggle => "Turbo (toggle)",
-            Action::TurboHold => "Turbo (hold)",
-            Action::Rewind => "Rewind (hold)",
+            Action::Up => t("D-pad up"),
+            Action::Down => t("D-pad down"),
+            Action::Left => t("D-pad left"),
+            Action::Right => t("D-pad right"),
+            Action::A => t("A button"),
+            Action::B => t("B button"),
+            Action::L => t("L button"),
+            Action::R => t("R button"),
+            Action::Start => t("Start"),
+            Action::Select => t("Select"),
+            Action::Pause => t("Pause / resume"),
+            Action::FrameAdvance => t("Frame advance (while paused)"),
+            Action::Reset => t("Reset"),
+            Action::SaveState => t("Save state"),
+            Action::LoadState => t("Load state"),
+            Action::Screenshot => t("Screenshot"),
+            Action::Record => t("Start / stop recording"),
+            Action::Mic => t("Microphone on / muted"),
+            Action::Fullscreen => t("Fullscreen"),
+            Action::SidePanel => t("Side panel"),
+            Action::ColorCorrection => t("LCD colour correction"),
+            Action::FrameBlend => t("Frame blending"),
+            Action::Mute => t("Mute sound"),
+            Action::Cheats => t("Cheats on / off"),
+            Action::TurboToggle => t("Turbo (toggle)"),
+            Action::TurboHold => t("Turbo (hold)"),
+            Action::Rewind => t("Rewind (hold)"),
         }
     }
 

@@ -15,6 +15,7 @@ use gba_core::ppu::{HEIGHT, WIDTH};
 use crate::config::Config;
 use crate::debug;
 use crate::emu::{self, Cmd, EmuHandle, Event, Machine};
+use crate::i18n::{self, Lang, t, tf};
 use crate::keymap::{self, Action};
 use crate::script::Step;
 use crate::theme::{self, ACCENT, ACCENT_DIM, CARD, CARD_HOVER, ERROR, MUTED, VIOLET, WARN};
@@ -52,6 +53,8 @@ pub struct Launch {
     pub fullscreen: bool,
     /// Włącz mikrofon od razu (domyślnie zawsze wyłączony).
     pub mic: bool,
+    /// Język z wiersza poleceń (`--lang`) – nadpisuje zapisany w ustawieniach.
+    pub lang: Option<Lang>,
 }
 
 struct Toast {
@@ -128,6 +131,10 @@ impl App {
         if let Some(s) = launch.skip_intro {
             cfg.skip_intro = s;
         }
+        if let Some(l) = launch.lang {
+            cfg.language = l;
+        }
+        i18n::set(cfg.language);
         let mut app = Self {
             cfg,
             launch_script: launch.script,
@@ -199,6 +206,15 @@ impl App {
         app
     }
 
+    /// Zmienia język interfejsu od razu i zapamiętuje wybór.
+    fn set_language(&mut self, lang: Lang) {
+        if self.cfg.language != lang {
+            self.cfg.language = lang;
+            i18n::set(lang);
+            self.cfg.save();
+        }
+    }
+
     fn toast(&mut self, text: impl Into<String>) {
         self.toasts.push(Toast {
             text: text.into(),
@@ -211,7 +227,7 @@ impl App {
     /// Wybór pliku BIOS-u: sprawdzamy rozmiar od razu i zapisujemy w ustawieniach.
     fn pick_bios(&mut self) {
         let Some(p) = rfd::FileDialog::new()
-            .set_title("GBA BIOS file (16 KiB)")
+            .set_title(t("GBA BIOS file (16 KiB)"))
             .pick_file()
         else {
             return;
@@ -220,7 +236,9 @@ impl App {
             Ok(_) => {
                 self.cfg.bios = Some(p);
                 self.cfg.save();
-                self.toast("BIOS set – it takes effect the next time you open a game");
+                self.toast(t(
+                    "BIOS set – it takes effect the next time you open a game",
+                ));
             }
             Err(e) => self.toast(e),
         }
@@ -241,7 +259,7 @@ impl App {
             Some(p) => match rom::load_bios(p) {
                 Ok(b) => Some(b),
                 Err(e) => {
-                    self.toast(format!("{e} Using the built-in BIOS instead."));
+                    self.toast(tf("{0} Using the built-in BIOS instead.", &[&e]));
                     None
                 }
             },
@@ -256,7 +274,7 @@ impl App {
             Ok(text) => match cheats::parse(&text) {
                 Ok(list) => list,
                 Err(e) => {
-                    self.toast(format!("Cheats: {e}"));
+                    self.toast(tf("Cheats: {0}", &[&e]));
                     Vec::new()
                 }
             },
@@ -293,7 +311,7 @@ impl App {
         self.cfg.save();
         self.turbo_latch = false;
         self.refresh_slots(ctx);
-        self.toast(format!("Started: {}", self.rom_name));
+        self.toast(tf("Started: {0}", &[&self.rom_name]));
     }
 
     fn close_game(&mut self) {
@@ -304,7 +322,7 @@ impl App {
 
     fn pick_rom(&mut self, ctx: &egui::Context) {
         let picked = rfd::FileDialog::new()
-            .set_title("Kvarz – choose a game")
+            .set_title(t("Kvarz – choose a game"))
             .add_filter("Game Boy Advance ROM", &["gba", "agb", "bin", "zip"])
             .pick_file();
         if let Some(p) = picked {
@@ -351,7 +369,7 @@ impl App {
         if let Some(e) = &self.emu {
             let p = !e.shared.paused.load(Relaxed);
             e.shared.paused.store(p, Relaxed);
-            self.toast(if p { "Paused" } else { "Resumed" });
+            self.toast(if p { t("Paused") } else { t("Resumed") });
         }
     }
 
@@ -359,7 +377,7 @@ impl App {
         if let Some(e) = &self.emu {
             let v = !e.shared.cheats_on.load(Relaxed);
             e.shared.cheats_on.store(v, Relaxed);
-            self.toast(format!("Cheats: {}", if v { "on" } else { "off" }));
+            self.toast(if v { t("Cheats: on") } else { t("Cheats: off") });
         }
     }
 
@@ -437,14 +455,13 @@ impl App {
                     if let Some(o) = other
                         && o != action
                     {
-                        self.toast(format!(
-                            "{} swapped with {}",
-                            keymap::key_name(k),
-                            o.label()
+                        self.toast(tf(
+                            "{0} swapped with {1}",
+                            &[&keymap::key_name(k), &o.label()],
                         ));
                     }
                 } else {
-                    self.toast("That key is reserved (slots 1–9, Esc, Ctrl+O)");
+                    self.toast(t("That key is reserved (slots 1–9, Esc, Ctrl+O)"));
                 }
             }
             if let Some(e) = &self.emu {
@@ -519,9 +536,9 @@ impl App {
                     Action::TurboToggle => {
                         self.turbo_latch = !self.turbo_latch;
                         self.toast(if self.turbo_latch {
-                            "Turbo on"
+                            t("Turbo on")
                         } else {
-                            "Turbo off"
+                            t("Turbo off")
                         });
                     }
                     _ => {}
@@ -556,7 +573,7 @@ impl App {
         if let Some(e) = &self.emu {
             e.shared.muted.store(on, Relaxed);
         }
-        self.toast(if on { "Sound muted" } else { "Sound on" });
+        self.toast(if on { t("Sound muted") } else { t("Sound on") });
     }
 
     fn set_volume(&mut self, v: f32) {
@@ -657,20 +674,20 @@ impl App {
             widgets::paint_logo(ui.painter(), logo.center(), 9.0);
             ui.label(RichText::new("Kvarz").strong().color(ACCENT));
             ui.add_space(6.0);
-            ui.menu_button("File", |ui| {
+            ui.menu_button(t("File"), |ui| {
                 if ui
-                    .add(egui::Button::new("Open ROM…").shortcut_text("Ctrl+O"))
+                    .add(egui::Button::new(t("Open ROM…")).shortcut_text("Ctrl+O"))
                     .clicked()
                 {
                     ui.close();
                     self.pick_rom(&ctx);
                 }
-                if ui.button("Choose BIOS file…").clicked() {
+                if ui.button(t("Choose BIOS file…")).clicked() {
                     ui.close();
                     self.pick_bios();
                 }
                 ui.add_enabled_ui(!self.cfg.recent.is_empty(), |ui| {
-                    ui.menu_button("Recent games", |ui| {
+                    ui.menu_button(t("Recent games"), |ui| {
                         let mut chosen = None;
                         for p in self.cfg.recent.clone() {
                             let name = p
@@ -693,7 +710,7 @@ impl App {
                     });
                 });
                 ui.separator();
-                if ui.button("Open recordings folder").clicked() {
+                if ui.button(t("Open recordings folder")).clicked() {
                     let dir = video_dir();
                     let _ = std::fs::create_dir_all(&dir);
                     open_folder(&dir);
@@ -702,7 +719,7 @@ impl App {
                 if ui
                     .add_enabled(
                         playing,
-                        egui::Button::new("Screenshot").shortcut_text(km.name(Action::Screenshot)),
+                        egui::Button::new(t("Screenshot")).shortcut_text(km.name(Action::Screenshot)),
                     )
                     .clicked()
                 {
@@ -710,18 +727,18 @@ impl App {
                     ui.close();
                 }
                 if ui
-                    .add_enabled(playing, egui::Button::new("Close game"))
+                    .add_enabled(playing, egui::Button::new(t("Close game")))
                     .clicked()
                 {
                     self.close_game();
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Quit").clicked() {
+                if ui.button(t("Quit")).clicked() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
-            ui.menu_button("Emulation", |ui| {
+            ui.menu_button(t("Emulation"), |ui| {
                 let paused = self
                     .emu
                     .as_ref()
@@ -729,7 +746,7 @@ impl App {
                 if ui
                     .add_enabled(
                         playing,
-                        egui::Button::new(if paused { "Resume" } else { "Pause" })
+                        egui::Button::new(if paused { t("Resume") } else { t("Pause") })
                             .shortcut_text(km.name(Action::Pause)),
                     )
                     .clicked()
@@ -740,14 +757,14 @@ impl App {
                 if ui
                     .add_enabled(
                         playing && paused,
-                        egui::Button::new("Frame advance").shortcut_text(km.name(Action::FrameAdvance)),
+                        egui::Button::new(t("Frame advance")).shortcut_text(km.name(Action::FrameAdvance)),
                     )
                     .clicked()
                 {
                     self.send(Cmd::StepFrame);
                 }
                 if ui
-                    .add_enabled(playing, egui::Button::new("Reset").shortcut_text(km.name(Action::Reset)))
+                    .add_enabled(playing, egui::Button::new(t("Reset")).shortcut_text(km.name(Action::Reset)))
                     .clicked()
                 {
                     self.send(Cmd::Reset);
@@ -759,9 +776,9 @@ impl App {
                     .as_ref()
                     .is_some_and(|e| e.shared.recording.load(Relaxed));
                 let rec_label = if recording {
-                    "Stop recording"
+                    t("Stop recording")
                 } else {
-                    "Record gameplay (AVI)"
+                    t("Record gameplay (AVI)")
                 };
                 if ui
                     .add_enabled(playing, egui::Button::new(rec_label).shortcut_text(km.name(Action::Record)))
@@ -775,9 +792,9 @@ impl App {
                     .as_ref()
                     .is_some_and(|e| e.shared.mic_on.load(Relaxed));
                 let mic_label = if mic_on {
-                    "Mute microphone"
+                    t("Mute microphone")
                 } else {
-                    "Enable microphone (for recording)"
+                    t("Enable microphone (for recording)")
                 };
                 if ui
                     .add_enabled(playing, egui::Button::new(mic_label).shortcut_text(km.name(Action::Mic)))
@@ -788,9 +805,9 @@ impl App {
                 }
                 ui.separator();
                 let turbo_label = if self.turbo_latch {
-                    "✔ Turbo"
+                    format!("✔ {}", t("Turbo"))
                 } else {
-                    "Turbo"
+                    t("Turbo").to_owned()
                 };
                 if ui
                     .add_enabled(
@@ -802,26 +819,26 @@ impl App {
                     self.turbo_latch = !self.turbo_latch;
                 }
                 ui.label(
-                    RichText::new("Rewind: hold R")
+                    RichText::new(tf("Rewind: hold {0}", &[&km.name(Action::Rewind)]))
                         .color(MUTED)
                         .small(),
                 );
                 ui.separator();
                 ui.add_enabled_ui(playing, |ui| {
-                    ui.menu_button("Save state", |ui| {
+                    ui.menu_button(t("Save state"), |ui| {
                         for n in 1..=SLOTS {
-                            if ui.button(format!("Slot {n}")).clicked() {
+                            if ui.button(tf("Slot {0}", &[&n])).clicked() {
                                 self.slot = n;
                                 self.send(Cmd::SaveState(n));
                                 ui.close();
                             }
                         }
                     });
-                    ui.menu_button("Load state", |ui| {
+                    ui.menu_button(t("Load state"), |ui| {
                         for n in 1..=SLOTS {
                             let has = self.slots[n as usize - 1].modified.is_some();
                             if ui
-                                .add_enabled(has, egui::Button::new(format!("Slot {n}")))
+                                .add_enabled(has, egui::Button::new(tf("Slot {0}", &[&n])))
                                 .clicked()
                             {
                                 self.slot = n;
@@ -836,9 +853,9 @@ impl App {
                     .as_ref()
                     .is_some_and(|e| e.shared.cheats_on.load(Relaxed));
                 let label = format!(
-                    "{}Cheats ({})",
+                    "{}{}",
                     if cheats_on { "✔ " } else { "" },
-                    self.cheat_count
+                    tf("Cheats ({0})", &[&self.cheat_count])
                 );
                 if ui
                     .add_enabled(
@@ -850,33 +867,65 @@ impl App {
                     self.toggle_cheats();
                 }
             });
-            ui.menu_button("View", |ui| {
-                ui.checkbox(&mut self.cfg.show_side_panel, format!("Side panel  ({})", km.name(Action::SidePanel)));
+            ui.menu_button(t("View"), |ui| {
+                ui.checkbox(
+                    &mut self.cfg.show_side_panel,
+                    tf("Side panel  ({0})", &[&km.name(Action::SidePanel)]),
+                );
                 let mut fs = self.fullscreen;
-                if ui.checkbox(&mut fs, format!("Fullscreen  ({})", km.name(Action::Fullscreen))).changed() {
+                if ui
+                    .checkbox(
+                        &mut fs,
+                        tf("Fullscreen  ({0})", &[&km.name(Action::Fullscreen)]),
+                    )
+                    .changed()
+                {
                     self.set_fullscreen(&ctx, fs);
                 }
                 ui.separator();
-                ui.checkbox(&mut self.cfg.integer_scale, "Integer scaling only")
+                ui.checkbox(&mut self.cfg.integer_scale, t("Integer scaling only"))
                     .on_hover_text(
-                        "The picture is always a whole multiple of 240×160 (black/ambient margins around it)",
+                        t("The picture is always a whole multiple of 240×160 (black/ambient margins around it)"),
                     );
-                ui.checkbox(&mut self.cfg.smooth, "Smoothing (blurred pixels)")
-                    .on_hover_text("The picture is sharp by default; this enables a plain linear filter");
-                ui.checkbox(&mut self.cfg.ambient, "Ambient background (colours from the picture)");
+                ui.checkbox(&mut self.cfg.smooth, t("Smoothing (blurred pixels)"))
+                    .on_hover_text(t("The picture is sharp by default; this enables a plain linear filter"));
+                ui.checkbox(&mut self.cfg.ambient, t("Ambient background (colours from the picture)"));
                 let mut color = self.cfg.color_correction;
                 if ui
-                    .checkbox(&mut color, "LCD colour correction  (C)")
+                    .checkbox(
+                        &mut color,
+                        tf(
+                            "LCD colour correction  ({0})",
+                            &[&km.name(Action::ColorCorrection)],
+                        ),
+                    )
                     .changed()
                 {
                     self.set_color(color);
                 }
                 let mut blend = self.cfg.frame_blend;
-                if ui.checkbox(&mut blend, "Frame blending  (B)").changed() {
+                if ui
+                    .checkbox(
+                        &mut blend,
+                        tf("Frame blending  ({0})", &[&km.name(Action::FrameBlend)]),
+                    )
+                    .changed()
+                {
                     self.set_blend(blend);
                 }
                 ui.separator();
-                ui.menu_button("Window size", |ui| {
+                ui.menu_button(t("Language"), |ui| {
+                    for l in Lang::ALL {
+                        if ui
+                            .radio(self.cfg.language == l, l.native_name())
+                            .clicked()
+                        {
+                            self.set_language(l);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.menu_button(t("Window size"), |ui| {
                     for n in 1..=6u32 {
                         if ui
                             .button(format!(
@@ -892,30 +941,33 @@ impl App {
                     }
                 });
             });
-            ui.menu_button("Sound", |ui| {
+            ui.menu_button(t("Sound"), |ui| {
                 let mut muted = self.cfg.muted;
-                if ui.checkbox(&mut muted, format!("Mute  ({})", km.name(Action::Mute))).changed() {
+                if ui
+                    .checkbox(&mut muted, tf("Mute  ({0})", &[&km.name(Action::Mute)]))
+                    .changed()
+                {
                     self.set_muted(muted);
                 }
                 let mut v = self.cfg.volume;
                 let slider = egui::Slider::new(&mut v, 0.0..=1.5)
-                    .text("volume")
+                    .text(t("volume"))
                     .custom_formatter(|n, _| format!("{:.0}%", n * 100.0));
                 if ui.add(slider).changed() {
                     self.set_volume(v);
                 }
             });
-            ui.menu_button("Tools", |ui| {
-                ui.checkbox(&mut self.win.settings, "Settings");
+            ui.menu_button(t("Tools"), |ui| {
+                ui.checkbox(&mut self.win.settings, t("Settings"));
                 ui.separator();
-                ui.checkbox(&mut self.win.cpu, "CPU and I/O registers");
-                ui.checkbox(&mut self.win.palette, "Colour palette");
-                ui.checkbox(&mut self.win.tiles, "VRAM tiles");
-                ui.checkbox(&mut self.win.layers, "Picture layers");
+                ui.checkbox(&mut self.win.cpu, t("CPU and I/O registers"));
+                ui.checkbox(&mut self.win.palette, t("Colour palette"));
+                ui.checkbox(&mut self.win.tiles, t("VRAM tiles"));
+                ui.checkbox(&mut self.win.layers, t("Picture layers"));
             });
-            ui.menu_button("Help", |ui| {
-                ui.checkbox(&mut self.win.help, "Controls");
-                ui.checkbox(&mut self.win.about, "About");
+            ui.menu_button(t("Help"), |ui| {
+                ui.checkbox(&mut self.win.help, t("Controls"));
+                ui.checkbox(&mut self.win.about, t("About"));
             });
         });
     }
@@ -940,7 +992,7 @@ impl App {
         let Some(shared) = self.emu.as_ref().map(|e| e.shared.clone()) else {
             self.fps_hist.clear();
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new("No game running").color(MUTED));
+                ui.label(RichText::new(t("No game running")).color(MUTED));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         RichText::new(format!("Kvarz {}", env!("CARGO_PKG_VERSION")))
@@ -965,20 +1017,20 @@ impl App {
             let speed = shared.speed.load(Relaxed);
             let rewinding = shared.rewinding.load(Relaxed);
             let (color, state) = if paused {
-                (WARN, "PAUSED".to_owned())
+                (WARN, t("PAUSED").to_owned())
             } else if rewinding {
-                (VIOLET, "REWIND".to_owned())
+                (VIOLET, t("REWIND").to_owned())
             } else if speed != 1 {
                 (
                     ACCENT,
                     if speed == 0 {
-                        "TURBO MAX".to_owned()
+                        t("TURBO MAX").to_owned()
                     } else {
-                        format!("TURBO ×{speed}")
+                        tf("TURBO ×{0}", &[&speed])
                     },
                 )
             } else {
-                (Color32::from_rgb(0x5C, 0xE0, 0x8A), "PLAYING".to_owned())
+                (Color32::from_rgb(0x5C, 0xE0, 0x8A), t("PLAYING").to_owned())
             };
             pill(ui, &state, color);
             ui.label(RichText::new(format!("{fps:.1} FPS")).monospace());
@@ -1007,7 +1059,10 @@ impl App {
                     Icon::Fullscreen,
                     false,
                     None,
-                    "Fullscreen (F11, or double-click the picture)",
+                    tf(
+                        "Fullscreen ({0}, or double-click the picture)",
+                        &[&km.name(Action::Fullscreen)],
+                    ),
                 )
                 .clicked()
                 {
@@ -1020,7 +1075,7 @@ impl App {
                     Icon::Panel,
                     panel,
                     None,
-                    format!("Side panel ({})", km.name(Action::SidePanel)),
+                    tf("Side panel ({0})", &[&km.name(Action::SidePanel)]),
                 )
                 .clicked()
                 {
@@ -1038,7 +1093,7 @@ impl App {
                     if muted { Icon::Mute } else { Icon::Speaker },
                     muted,
                     Some(WARN),
-                    format!("Mute ({})", km.name(Action::Mute)),
+                    tf("Mute ({0})", &[&km.name(Action::Mute)]),
                 )
                 .clicked()
                 {
@@ -1046,11 +1101,14 @@ impl App {
                 }
                 let mic_on = shared.mic_on.load(Relaxed);
                 let mic_tip = if mic_on {
-                    format!("Microphone on – click to mute ({})", km.name(Action::Mic))
+                    tf(
+                        "Microphone on – click to mute ({0})",
+                        &[&km.name(Action::Mic)],
+                    )
                 } else {
-                    format!(
-                        "Microphone muted – click to add your voice to recordings ({})",
-                        km.name(Action::Mic)
+                    tf(
+                        "Microphone muted – click to add your voice to recordings ({0})",
+                        &[&km.name(Action::Mic)],
                     )
                 };
                 if widgets::icon_button(
@@ -1070,15 +1128,18 @@ impl App {
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
                 {
                     ui.separator();
-                    ui.label(RichText::new("save written").color(ACCENT).small());
+                    ui.label(RichText::new(t("save written")).color(ACCENT).small());
                 }
                 ui.separator();
-                ui.label(format!("Slot {}", self.slot));
+                ui.label(tf("Slot {0}", &[&self.slot]));
                 let depth = shared.rewind_depth.load(Relaxed);
                 ui.label(
-                    RichText::new(format!("rewind {:.0} s", depth as f32 * 2.0 / 59.7))
-                        .color(MUTED)
-                        .small(),
+                    RichText::new(tf(
+                        "rewind {0} s",
+                        &[&format!("{:.0}", depth as f32 * 2.0 / 59.7)],
+                    ))
+                    .color(MUTED)
+                    .small(),
                 );
             });
         });
@@ -1096,9 +1157,9 @@ impl App {
         );
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
-            section(ui, "GAME", |ui| {
+            section(ui, t("GAME"), |ui| {
                 let Some(info) = &self.info else {
-                    ui.label(RichText::new("Loading…").color(MUTED));
+                    ui.label(RichText::new(t("Loading…")).color(MUTED));
                     return;
                 };
                 let title = if info.title.is_empty() {
@@ -1136,14 +1197,14 @@ impl App {
                 });
                 if self.cheat_count > 0 {
                     ui.label(
-                        RichText::new(format!("{} active cheats", self.cheat_count))
+                        RichText::new(tf("{0} active cheats", &[&self.cheat_count]))
                             .small()
                             .color(MUTED),
                     );
                 }
                 if !info.header_ok {
                     ui.label(
-                        RichText::new("Warning: header checksum mismatch")
+                        RichText::new(t("Warning: header checksum mismatch"))
                             .color(WARN)
                             .small(),
                     );
@@ -1163,15 +1224,15 @@ impl App {
                     )
                 })
                 .unwrap_or_default();
-            section(ui, "CONTROLS", |ui| {
+            section(ui, t("CONTROLS"), |ui| {
                 let gap = ui.spacing().item_spacing.x;
                 let third = Vec2::new((ui.available_width() - 2.0 * gap) / 3.0, 54.0);
                 let half = Vec2::new((ui.available_width() - gap) / 2.0, 54.0);
                 ui.horizontal(|ui| {
                     let (icon, label) = if paused {
-                        (Icon::Play, "Resume")
+                        (Icon::Play, t("Resume"))
                     } else {
-                        (Icon::Pause, "Pause")
+                        (Icon::Pause, t("Pause"))
                     };
                     if widgets::tile_button(ui, third, icon, label, paused, true)
                         .on_hover_text(km.name(Action::Pause))
@@ -1179,56 +1240,70 @@ impl App {
                     {
                         self.toggle_pause();
                     }
-                    if widgets::tile_button(ui, third, Icon::Reset, "Reset", false, true)
+                    if widgets::tile_button(ui, third, Icon::Reset, t("Reset"), false, true)
                         .on_hover_text(km.name(Action::Reset))
                         .clicked()
                     {
                         self.send(Cmd::Reset);
                     }
-                    if widgets::tile_button(ui, third, Icon::Fast, "Turbo", self.turbo_latch, true)
-                        .on_hover_text(format!(
-                            "{} / {}",
-                            km.name(Action::TurboToggle),
-                            km.name(Action::TurboHold)
-                        ))
-                        .clicked()
+                    if widgets::tile_button(
+                        ui,
+                        third,
+                        Icon::Fast,
+                        t("Turbo"),
+                        self.turbo_latch,
+                        true,
+                    )
+                    .on_hover_text(format!(
+                        "{} / {}",
+                        km.name(Action::TurboToggle),
+                        km.name(Action::TurboHold)
+                    ))
+                    .clicked()
                     {
                         self.turbo_latch = !self.turbo_latch;
                     }
                 });
                 ui.horizontal(|ui| {
-                    if widgets::tile_button(ui, half, Icon::Camera, "Screenshot", false, true)
+                    if widgets::tile_button(ui, half, Icon::Camera, t("Screenshot"), false, true)
                         .on_hover_text(km.name(Action::Screenshot))
                         .clicked()
                     {
                         self.send(Cmd::Screenshot(screenshot_dir()));
                     }
-                    if widgets::tile_button(ui, half, Icon::Fullscreen, "Fullscreen", false, true)
-                        .on_hover_text(format!(
-                            "{} or double-click the picture",
-                            km.name(Action::Fullscreen)
-                        ))
-                        .clicked()
+                    if widgets::tile_button(
+                        ui,
+                        half,
+                        Icon::Fullscreen,
+                        t("Fullscreen"),
+                        false,
+                        true,
+                    )
+                    .on_hover_text(tf(
+                        "{0} or double-click the picture",
+                        &[&km.name(Action::Fullscreen)],
+                    ))
+                    .clicked()
                     {
                         self.set_fullscreen(&ctx, true);
                     }
                 });
             });
-            section(ui, "RECORDING", |ui| {
+            section(ui, t("RECORDING"), |ui| {
                 let gap = ui.spacing().item_spacing.x;
                 let half = Vec2::new((ui.available_width() - gap) / 2.0, 54.0);
                 ui.horizontal(|ui| {
                     let (icon, label) = if recording {
                         (Icon::Stop, widgets::format_clock(rec_frames))
                     } else {
-                        (Icon::Record, "Record".to_owned())
+                        (Icon::Record, t("Record").to_owned())
                     };
                     let tip = if recording {
-                        format!("Stop recording ({})", km.name(Action::Record))
+                        tf("Stop recording ({0})", &[&km.name(Action::Record)])
                     } else {
-                        format!(
-                            "Record gameplay to a video file ({})",
-                            km.name(Action::Record)
+                        tf(
+                            "Record gameplay to a video file ({0})",
+                            &[&km.name(Action::Record)],
                         )
                     };
                     if widgets::tile_button_with(
@@ -1246,14 +1321,17 @@ impl App {
                         self.toggle_recording();
                     }
                     let (icon, label) = if mic_on {
-                        (Icon::Mic, "Microphone")
+                        (Icon::Mic, t("Microphone"))
                     } else {
-                        (Icon::MicOff, "Microphone")
+                        (Icon::MicOff, t("Microphone"))
                     };
                     let tip = if mic_on {
-                        format!("Mute microphone ({})", km.name(Action::Mic))
+                        tf("Mute microphone ({0})", &[&km.name(Action::Mic)])
                     } else {
-                        format!("Add your voice to recordings ({})", km.name(Action::Mic))
+                        tf(
+                            "Add your voice to recordings ({0})",
+                            &[&km.name(Action::Mic)],
+                        )
                     };
                     if widgets::tile_button_with(
                         ui,
@@ -1272,12 +1350,12 @@ impl App {
                 });
                 if mic_on {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("level").small().color(MUTED));
+                        ui.label(RichText::new(t("level")).small().color(MUTED));
                         widgets::level_meter(ui, ui.available_width(), mic_level);
                     });
                 } else {
                     ui.label(
-                        RichText::new("The microphone is muted – nothing is captured.")
+                        RichText::new(t("The microphone is muted – nothing is captured."))
                             .small()
                             .color(MUTED),
                     );
@@ -1290,8 +1368,8 @@ impl App {
                             .unwrap_or("recording");
                         ui.label(RichText::new(clip(name, 24)).small().color(MUTED));
                         if ui
-                            .small_button("Show")
-                            .on_hover_text("Open the recording's folder")
+                            .small_button(t("Show"))
+                            .on_hover_text(t("Open the recording's folder"))
                             .clicked()
                         {
                             open_folder(path.parent().unwrap_or(Path::new(".")));
@@ -1299,7 +1377,7 @@ impl App {
                     });
                 }
             });
-            section(ui, "SAVE STATES", |ui| self.slots_ui(ui));
+            section(ui, t("SAVE STATES"), |ui| self.slots_ui(ui));
         });
     }
 
@@ -1310,7 +1388,7 @@ impl App {
         let thumb = Vec2::new(cell_w, cell_w * emu::THUMB_H as f32 / emu::THUMB_W as f32);
         let mut load_now = None;
         ui.horizontal(|ui| {
-            if widgets::primary_button(ui, &format!("Save  {}", km.name(Action::SaveState)))
+            if widgets::primary_button(ui, &tf("Save  {0}", &[&km.name(Action::SaveState)]))
                 .clicked()
             {
                 self.send(Cmd::SaveState(self.slot));
@@ -1319,7 +1397,7 @@ impl App {
             if ui
                 .add_enabled(
                     has,
-                    egui::Button::new(format!("Load  {}", km.name(Action::LoadState))),
+                    egui::Button::new(tf("Load  {0}", &[&km.name(Action::LoadState)])),
                 )
                 .clicked()
             {
@@ -1343,7 +1421,7 @@ impl App {
                         if slot.modified.is_some() {
                             "?"
                         } else {
-                            "empty"
+                            t("empty")
                         },
                         egui::FontId::proportional(12.0),
                         MUTED,
@@ -1366,8 +1444,11 @@ impl App {
                     number_color,
                 );
                 let tip = match slot.modified {
-                    Some(t) => format!("Slot {n} – saved {} (double-click to load)", format_age(t)),
-                    None => format!("Slot {n} – empty"),
+                    Some(t) => tf(
+                        "Slot {0} – saved {1} (double-click to load)",
+                        &[&n, &format_age(t)],
+                    ),
+                    None => tf("Slot {0} – empty", &[&n]),
                 };
                 let resp = resp.on_hover_text(tip);
                 if resp.clicked() {
@@ -1391,7 +1472,7 @@ impl App {
         ui.painter().rect_filled(rect, 0.0, theme::BG);
         let Some(tex) = self.texture.clone() else {
             ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("Starting…").color(MUTED).size(18.0));
+                ui.label(RichText::new(t("Starting…")).color(MUTED).size(18.0));
             });
             return;
         };
@@ -1447,7 +1528,7 @@ impl App {
             painter.text(
                 img.center() + egui::vec2(0.0, 30.0),
                 Align2::CENTER_CENTER,
-                "PAUSED",
+                t("PAUSED"),
                 egui::FontId::proportional(20.0),
                 Color32::from_white_alpha(220),
             );
@@ -1509,7 +1590,7 @@ impl App {
             painter.text(
                 img.left_bottom() + egui::vec2(10.0, -10.0),
                 Align2::LEFT_BOTTOM,
-                "rewind",
+                t("rewind"),
                 egui::FontId::proportional(16.0),
                 VIOLET,
             );
@@ -1553,7 +1634,7 @@ impl App {
                                 if paused { Icon::Play } else { Icon::Pause },
                                 paused,
                                 None,
-                                format!("Pause ({})", km.name(Action::Pause)),
+                                tf("Pause ({0})", &[&km.name(Action::Pause)]),
                             )
                             .clicked()
                             {
@@ -1565,7 +1646,7 @@ impl App {
                                 Icon::Reset,
                                 false,
                                 None,
-                                format!("Reset ({})", km.name(Action::Reset)),
+                                tf("Reset ({0})", &[&km.name(Action::Reset)]),
                             )
                             .clicked()
                             {
@@ -1577,7 +1658,7 @@ impl App {
                                 Icon::Fast,
                                 self.turbo_latch,
                                 None,
-                                format!("Turbo ({})", km.name(Action::TurboToggle)),
+                                tf("Turbo ({0})", &[&km.name(Action::TurboToggle)]),
                             )
                             .clicked()
                             {
@@ -1590,7 +1671,7 @@ impl App {
                                 Icon::Camera,
                                 false,
                                 None,
-                                format!("Screenshot ({})", km.name(Action::Screenshot)),
+                                tf("Screenshot ({0})", &[&km.name(Action::Screenshot)]),
                             )
                             .clicked()
                             {
@@ -1604,9 +1685,9 @@ impl App {
                                 recording,
                                 Some(widgets::REC_RED),
                                 if recording {
-                                    format!("Stop recording ({})", km.name(Action::Record))
+                                    tf("Stop recording ({0})", &[&km.name(Action::Record)])
                                 } else {
-                                    format!("Record ({})", km.name(Action::Record))
+                                    tf("Record ({0})", &[&km.name(Action::Record)])
                                 },
                             )
                             .clicked()
@@ -1630,9 +1711,9 @@ impl App {
                                 mic_on,
                                 Some(widgets::REC_RED),
                                 if mic_on {
-                                    format!("Mute microphone ({})", km.name(Action::Mic))
+                                    tf("Mute microphone ({0})", &[&km.name(Action::Mic)])
                                 } else {
-                                    format!("Unmute microphone ({})", km.name(Action::Mic))
+                                    tf("Unmute microphone ({0})", &[&km.name(Action::Mic)])
                                 },
                             )
                             .clicked()
@@ -1647,7 +1728,7 @@ impl App {
                                 if muted { Icon::Mute } else { Icon::Speaker },
                                 muted,
                                 Some(WARN),
-                                format!("Mute ({})", km.name(Action::Mute)),
+                                tf("Mute ({0})", &[&km.name(Action::Mute)]),
                             )
                             .clicked()
                             {
@@ -1664,7 +1745,7 @@ impl App {
                                 Icon::Restore,
                                 false,
                                 None,
-                                "Leave fullscreen (Esc)",
+                                t("Leave fullscreen (Esc)"),
                             )
                             .clicked()
                             {
@@ -1714,6 +1795,14 @@ impl App {
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // Wybór języka w rogu ekranu startowego – widoczny od pierwszego uruchomienia.
+        egui::Area::new(egui::Id::NULL.with("welcome_language"))
+            .anchor(Align2::RIGHT_TOP, [-16.0, 12.0])
+            .show(&ctx, |ui| {
+                if let Some(l) = language_combo(ui, "welcome_language_combo", self.cfg.language) {
+                    self.set_language(l);
+                }
+            });
         let mut open: Option<PathBuf> = None;
         // Tło: delikatny gradient i poświata za logo.
         let full = ui.max_rect();
@@ -1745,13 +1834,13 @@ impl App {
                             .extra_letter_spacing(12.0),
                     );
                     ui.label(
-                        RichText::new("Game Boy Advance emulator")
+                        RichText::new(t("Game Boy Advance emulator"))
                             .size(16.0)
                             .color(MUTED),
                     );
                     ui.add_space(22.0);
                     let open_btn = egui::Button::new(
-                        RichText::new("Open ROM…")
+                        RichText::new(t("Open ROM…"))
                             .size(17.0)
                             .strong()
                             .color(Color32::BLACK),
@@ -1782,7 +1871,7 @@ impl App {
                     ui.painter().text(
                         zone.center(),
                         Align2::CENTER_CENTER,
-                        "or drag a .gba or .zip file onto this window",
+                        t("or drag a .gba or .zip file onto this window"),
                         egui::FontId::proportional(14.0),
                         MUTED,
                     );
@@ -1796,7 +1885,9 @@ impl App {
                             .show(ui, |ui| {
                                 ui.set_max_width(460.0);
                                 ui.label(
-                                    RichText::new("Can't start the game").color(ERROR).strong(),
+                                    RichText::new(t("Can't start the game"))
+                                        .color(ERROR)
+                                        .strong(),
                                 );
                                 ui.label(err);
                             });
@@ -1804,7 +1895,7 @@ impl App {
                     if !self.cfg.recent.is_empty() {
                         ui.add_space(26.0);
                         ui.label(
-                            RichText::new("RECENT GAMES")
+                            RichText::new(t("RECENT GAMES"))
                                 .small()
                                 .color(MUTED)
                                 .extra_letter_spacing(1.5),
@@ -1853,9 +1944,9 @@ impl App {
                                 color,
                             );
                             let sub = if !exists {
-                                "file not found".to_owned()
+                                t("file not found").to_owned()
                             } else if dir.is_empty() {
-                                "working directory".to_owned()
+                                t("working directory").to_owned()
                             } else {
                                 clip(&dir, 58)
                             };
@@ -1889,17 +1980,17 @@ impl App {
                                 format!("{} / {}", km.name(Action::A), km.name(Action::B)),
                                 "A / B",
                             ),
-                            (km.name(Action::Start), "Start"),
-                            (km.name(Action::TurboToggle), "turbo"),
+                            (km.name(Action::Start), t("Start")),
+                            (km.name(Action::TurboToggle), t("turbo")),
                             (
                                 format!(
                                     "{} / {}",
                                     km.name(Action::SaveState),
                                     km.name(Action::LoadState)
                                 ),
-                                "save / load",
+                                t("save / load"),
                             ),
-                            (km.name(Action::Rewind), "rewind"),
+                            (km.name(Action::Rewind), t("rewind")),
                         ];
                         let total: f32 = 790.0;
                         ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
@@ -1962,7 +2053,8 @@ impl App {
         // Wysokie okna (ustawienia, pomoc) przewijają się, zamiast wychodzić poza ekran.
         let win_max = (ctx.content_rect().height() - 120.0).max(260.0);
         let mut settings = self.win.settings;
-        egui::Window::new("Settings")
+        egui::Window::new(t("Settings"))
+            .id(egui::Id::NULL.with("win_settings"))
             .open(&mut settings)
             .default_width(400.0)
             .default_pos([40.0, 60.0])
@@ -1973,7 +2065,8 @@ impl App {
         self.win.settings = settings;
 
         let mut help = self.win.help;
-        egui::Window::new("Controls")
+        egui::Window::new(t("Controls"))
+            .id(egui::Id::NULL.with("win_controls"))
             .open(&mut help)
             .default_pos([470.0, 80.0])
             .resizable(false)
@@ -1983,7 +2076,8 @@ impl App {
         self.win.help = help;
 
         let mut about = self.win.about;
-        egui::Window::new("About")
+        egui::Window::new(t("About"))
+            .id(egui::Id::NULL.with("win_about"))
             .open(&mut about)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .resizable(false)
@@ -1995,18 +2089,18 @@ impl App {
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Kvarz").size(26.0).strong().color(ACCENT));
                         ui.label(
-                            RichText::new(format!("version {}", env!("CARGO_PKG_VERSION")))
+                            RichText::new(tf("version {0}", &[&env!("CARGO_PKG_VERSION")]))
                                 .small()
                                 .color(MUTED),
                         );
                     });
                 });
                 ui.add_space(4.0);
-                ui.label("A Game Boy Advance emulator written in Rust.");
+                ui.label(t("A Game Boy Advance emulator written in Rust."));
                 ui.label(
-                    RichText::new(
+                    RichText::new(t(
                         "No-unsafe core · ARM7TDMI · mid-scanline PPU\nDMA · APU · saves · rewind",
-                    )
+                    ))
                     .color(MUTED)
                     .small(),
                 );
@@ -2014,7 +2108,8 @@ impl App {
         self.win.about = about;
 
         let mut layers = self.win.layers;
-        egui::Window::new("Picture layers")
+        egui::Window::new(t("Picture layers"))
+            .id(egui::Id::NULL.with("win_layers"))
             .open(&mut layers)
             .default_pos([90.0, 110.0])
             .resizable(false)
@@ -2046,26 +2141,26 @@ impl App {
 
     fn layers_ui(&mut self, ui: &mut egui::Ui) {
         ui.label(
-            RichText::new("Hide PPU layers – for diagnosing graphics")
+            RichText::new(t("Hide PPU layers – for diagnosing graphics"))
                 .small()
                 .color(MUTED),
         );
         for (name, bit) in [
-            ("Background BG0", 8),
-            ("Background BG1", 9),
-            ("Background BG2", 10),
-            ("Background BG3", 11),
-            ("Sprites (OBJ)", 12),
+            (tf("Background BG{0}", &[&0]), 8),
+            (tf("Background BG{0}", &[&1]), 9),
+            (tf("Background BG{0}", &[&2]), 10),
+            (tf("Background BG{0}", &[&3]), 11),
+            (t("Sprites (OBJ)").to_owned(), 12),
         ] {
             let mut on = self.layers >> bit & 1 != 0;
-            if ui.checkbox(&mut on, name).changed() {
+            if ui.checkbox(&mut on, &name).changed() {
                 self.layers = (self.layers & !(1 << bit)) | (u16::from(on) << bit);
                 if let Some(e) = &self.emu {
                     e.shared.layers.store(self.layers, Relaxed);
                 }
             }
         }
-        if ui.button("Show all").clicked() {
+        if ui.button(t("Show all")).clicked() {
             self.layers = 0x1F00;
             if let Some(e) = &self.emu {
                 e.shared.layers.store(self.layers, Relaxed);
@@ -2077,47 +2172,54 @@ impl App {
     fn controls_ui(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(380.0);
         ui.label(
-            RichText::new("Click a key to change it, then press the new key (Esc cancels).")
-                .small()
-                .color(MUTED),
+            RichText::new(t(
+                "Click a key to change it, then press the new key (Esc cancels).",
+            ))
+            .small()
+            .color(MUTED),
         );
         ui.add_space(8.0);
-        for (title, range) in [
-            ("CONSOLE BUTTONS", 0..Action::CONSOLE_BUTTONS),
+        for (group, (title, range)) in [
+            (t("CONSOLE BUTTONS"), 0..Action::CONSOLE_BUTTONS),
             (
-                "EMULATOR SHORTCUTS",
+                t("EMULATOR SHORTCUTS"),
                 Action::CONSOLE_BUTTONS..Action::ALL.len(),
             ),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             widgets::caption(ui, title);
             ui.add_space(2.0);
-            egui::Grid::new(title).spacing([18.0, 6.0]).show(ui, |ui| {
-                for action in &Action::ALL[range] {
-                    let waiting = self.rebinding == Some(*action);
-                    let text = if waiting {
-                        "Press a key…".to_owned()
-                    } else {
-                        self.cfg.keymap.name(*action)
-                    };
-                    if widgets::key_button(ui, &text, waiting).clicked() {
-                        self.rebinding = if waiting { None } else { Some(*action) };
+            egui::Grid::new(("key_group", group))
+                .spacing([18.0, 6.0])
+                .show(ui, |ui| {
+                    for action in &Action::ALL[range] {
+                        let waiting = self.rebinding == Some(*action);
+                        let text = if waiting {
+                            t("Press a key…").to_owned()
+                        } else {
+                            self.cfg.keymap.name(*action)
+                        };
+                        if widgets::key_button(ui, &text, waiting).clicked() {
+                            self.rebinding = if waiting { None } else { Some(*action) };
+                        }
+                        ui.label(RichText::new(action.label()).color(theme::TEXT));
+                        ui.end_row();
                     }
-                    ui.label(RichText::new(action.label()).color(theme::TEXT));
-                    ui.end_row();
-                }
-            });
+                });
             ui.add_space(10.0);
         }
-        widgets::caption(ui, "FIXED");
+        widgets::caption(ui, t("FIXED"));
         ui.add_space(2.0);
         egui::Grid::new("fixed_keys")
             .spacing([18.0, 6.0])
             .show(ui, |ui| {
                 for (k, v) in [
-                    ("1–9", "choose save-state slot"),
-                    ("Esc", "leave fullscreen"),
-                    ("Ctrl+O", "open ROM"),
-                    ("Shift", "turbo (hold), in addition to the key above"),
+                    ("1–9", t("choose save-state slot")),
+                    ("Esc", t("leave fullscreen")),
+                    ("Ctrl+O", t("open ROM")),
+                    ("Shift", t("turbo (hold), in addition to the key above")),
                 ] {
                     widgets::keycap(ui, k);
                     ui.label(RichText::new(v).color(theme::TEXT));
@@ -2129,7 +2231,7 @@ impl App {
             if ui
                 .add_enabled(
                     !self.cfg.keymap.is_default(),
-                    egui::Button::new("Reset to defaults"),
+                    egui::Button::new(t("Reset to defaults")),
                 )
                 .clicked()
             {
@@ -2137,49 +2239,72 @@ impl App {
                 self.rebinding = None;
                 self.cfg.save();
             }
-            if widgets::primary_button(ui, "Save keys").clicked() {
+            if widgets::primary_button(ui, t("Save keys")).clicked() {
                 self.cfg.save();
-                self.toast("Keys saved");
+                self.toast(t("Keys saved"));
             }
         });
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Gamepads work automatically (Nintendo layout: East = A, South = B).")
-                .small()
-                .color(MUTED),
+            RichText::new(t(
+                "Gamepads work automatically (Nintendo layout: East = A, South = B).",
+            ))
+            .small()
+            .color(MUTED),
         );
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(400.0);
-        widgets::caption(ui, "VIDEO");
+        widgets::caption(ui, t("LANGUAGE"));
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(t("Interface language"));
+                    ui.label(
+                        RichText::new(t("applies immediately and is remembered"))
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if let Some(l) = language_combo(ui, "settings_language", self.cfg.language) {
+                        self.set_language(l);
+                    }
+                });
+            });
+        });
+        ui.add_space(6.0);
+        widgets::caption(ui, t("VIDEO"));
         widgets::card(ui, |ui| {
             widgets::toggle_row(
                 ui,
-                "Integer scaling only",
-                Some("always a whole multiple of 240×160"),
+                t("Integer scaling only"),
+                Some(t("always a whole multiple of 240×160")),
                 &mut self.cfg.integer_scale,
             );
             ui.separator();
             widgets::toggle_row(
                 ui,
-                "Smoothing",
-                Some("plain linear filter – blurs pixels"),
+                t("Smoothing"),
+                Some(t("plain linear filter – blurs pixels")),
                 &mut self.cfg.smooth,
             );
             ui.separator();
             widgets::toggle_row(
                 ui,
-                "Ambient background",
-                Some("colours from the picture instead of black around the game"),
+                t("Ambient background"),
+                Some(t(
+                    "colours from the picture instead of black around the game",
+                )),
                 &mut self.cfg.ambient,
             );
             ui.separator();
             let mut color = self.cfg.color_correction;
             if widgets::toggle_row(
                 ui,
-                "LCD colour correction",
-                Some("colours like the GBA's screen"),
+                t("LCD colour correction"),
+                Some(t("colours like the GBA's screen")),
                 &mut color,
             ) {
                 self.set_color(color);
@@ -2188,18 +2313,18 @@ impl App {
             let mut blend = self.cfg.frame_blend;
             if widgets::toggle_row(
                 ui,
-                "Frame blending",
-                Some("imitates LCD ghosting"),
+                t("Frame blending"),
+                Some(t("imitates LCD ghosting")),
                 &mut blend,
             ) {
                 self.set_blend(blend);
             }
         });
         ui.add_space(6.0);
-        widgets::caption(ui, "RECORDING");
+        widgets::caption(ui, t("RECORDING"));
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Picture scale");
+                ui.label(t("Picture scale"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     widgets::segmented(
                         ui,
@@ -2209,10 +2334,12 @@ impl App {
                 });
             });
             ui.label(
-                RichText::new(format!(
-                    "{}×{} px · AVI file in the Videos/Kvarz folder",
-                    WIDTH as u32 * self.cfg.record_scale,
-                    HEIGHT as u32 * self.cfg.record_scale
+                RichText::new(tf(
+                    "{0}×{1} px · AVI file in the Videos/Kvarz folder",
+                    &[
+                        &(WIDTH as u32 * self.cfg.record_scale),
+                        &(HEIGHT as u32 * self.cfg.record_scale),
+                    ],
                 ))
                 .small()
                 .color(MUTED),
@@ -2220,9 +2347,9 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label("Microphone level");
+                    ui.label(t("Microphone level"));
                     ui.label(
-                        RichText::new("switch the microphone on with the button next to Record")
+                        RichText::new(t("switch the microphone on with the button next to Record"))
                             .small()
                             .color(MUTED),
                     );
@@ -2237,10 +2364,10 @@ impl App {
             });
         });
         ui.add_space(6.0);
-        widgets::caption(ui, "SOUND");
+        widgets::caption(ui, t("SOUND"));
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Game volume");
+                ui.label(t("Game volume"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(format!("{:.0}%", self.cfg.volume * 100.0));
                     let mut v = self.cfg.volume;
@@ -2251,15 +2378,15 @@ impl App {
             });
             ui.separator();
             let mut muted = self.cfg.muted;
-            if widgets::toggle_row(ui, "Mute", None, &mut muted) {
+            if widgets::toggle_row(ui, t("Mute"), None, &mut muted) {
                 self.set_muted(muted);
             }
         });
         ui.add_space(6.0);
-        widgets::caption(ui, "EMULATION");
+        widgets::caption(ui, t("EMULATION"));
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Turbo speed");
+                ui.label(t("Turbo speed"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     widgets::segmented(
                         ui,
@@ -2271,20 +2398,20 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label("BIOS file (optional)");
+                    ui.label(t("BIOS file (optional)"));
                     let text = self
                         .cfg
                         .bios
                         .as_ref()
                         .map(|p| clip(&p.display().to_string(), 30))
-                        .unwrap_or_else(|| "none – the built-in replacement is used".into());
+                        .unwrap_or_else(|| t("none – the built-in replacement is used").into());
                     ui.label(RichText::new(text).small().color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.cfg.bios.is_some() && ui.button("Remove").clicked() {
+                    if self.cfg.bios.is_some() && ui.button(t("Remove")).clicked() {
                         self.cfg.bios = None;
                     }
-                    if ui.button("Choose…").clicked() {
+                    if ui.button(t("Choose…")).clicked() {
                         self.pick_bios();
                     }
                 });
@@ -2292,34 +2419,36 @@ impl App {
             ui.separator();
             widgets::toggle_row(
                 ui,
-                "Skip the logo animation",
-                Some("with a real BIOS; a BIOS change applies when the game is reopened"),
+                t("Skip the logo animation"),
+                Some(t(
+                    "with a real BIOS; a BIOS change applies when the game is reopened",
+                )),
                 &mut self.cfg.skip_intro,
             );
         });
         ui.add_space(10.0);
-        widgets::caption(ui, "KEYBOARD");
+        widgets::caption(ui, t("KEYBOARD"));
         widgets::card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label("Key bindings");
+                    ui.label(t("Key bindings"));
                     ui.label(
-                        RichText::new("remap the console buttons and shortcuts")
+                        RichText::new(t("remap the console buttons and shortcuts"))
                             .small()
                             .color(MUTED),
                     );
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Customize…").clicked() {
+                    if ui.button(t("Customize…")).clicked() {
                         self.win.help = true;
                     }
                 });
             });
         });
         ui.add_space(10.0);
-        if widgets::primary_button(ui, "Save settings").clicked() {
+        if widgets::primary_button(ui, t("Save settings")).clicked() {
             self.cfg.save();
-            self.toast("Settings saved");
+            self.toast(t("Settings saved"));
         }
     }
 
@@ -2342,7 +2471,7 @@ impl App {
         painter.text(
             screen.center(),
             Align2::CENTER_CENTER,
-            "Drop the ROM here",
+            t("Drop the ROM here"),
             egui::FontId::proportional(32.0),
             ACCENT,
         );
@@ -2563,13 +2692,13 @@ fn screenshot_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-fn format_age(t: SystemTime) -> String {
-    match SystemTime::now().duration_since(t) {
-        Ok(d) if d.as_secs() < 60 => "just now".into(),
-        Ok(d) if d.as_secs() < 3600 => format!("{} min ago", d.as_secs() / 60),
-        Ok(d) if d.as_secs() < 86400 => format!("{} h ago", d.as_secs() / 3600),
-        Ok(d) => format!("{} d ago", d.as_secs() / 86400),
-        Err(_) => "in the future".into(),
+fn format_age(when: SystemTime) -> String {
+    match SystemTime::now().duration_since(when) {
+        Ok(d) if d.as_secs() < 60 => t("just now").into(),
+        Ok(d) if d.as_secs() < 3600 => tf("{0} min ago", &[&(d.as_secs() / 60)]),
+        Ok(d) if d.as_secs() < 86400 => tf("{0} h ago", &[&(d.as_secs() / 3600)]),
+        Ok(d) => tf("{0} d ago", &[&(d.as_secs() / 86400)]),
+        Err(_) => t("in the future").into(),
     }
 }
 
@@ -2581,6 +2710,21 @@ fn ellipsize(s: &str, max: usize) -> String {
     }
     let head: String = s.chars().take(max.saturating_sub(1)).collect();
     format!("{}…", head.trim_end())
+}
+
+/// Rozwijana lista języków (każdy podpisany własną nazwą). Zwraca nowy wybór, jeśli się zmienił.
+fn language_combo(ui: &mut egui::Ui, id: &str, current: Lang) -> Option<Lang> {
+    let mut chosen = None;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current.native_name())
+        .show_ui(ui, |ui| {
+            for l in Lang::ALL {
+                if ui.selectable_label(current == l, l.native_name()).clicked() {
+                    chosen = Some(l);
+                }
+            }
+        });
+    chosen.filter(|l| *l != current)
 }
 
 fn clip(s: &str, max: usize) -> String {

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use eframe::egui::{self, Color32, ColorImage, RichText, TextureHandle, TextureOptions, Vec2};
 
 use crate::emu::{DebugData, Shared};
+use crate::i18n::{t, tf};
 use crate::theme::{ACCENT, MUTED};
 
 /// Stan kontrolek przeglądarki kafelków.
@@ -107,17 +108,20 @@ fn io16(io: &[u8], offset: usize) -> u16 {
 pub fn show(ctx: &egui::Context, shared: &Arc<Shared>, view: &mut View, open: [&mut bool; 3]) {
     let [cpu, palette, tiles] = open;
     let data: DebugData = shared.debug.lock().map(|d| d.clone()).unwrap_or_default();
-    egui::Window::new("CPU and I/O registers")
+    egui::Window::new(t("CPU and I/O registers"))
+        .id(egui::Id::NULL.with("win_cpu"))
         .open(cpu)
-        .default_width(360.0)
+        .default_width(420.0)
         .default_pos([60.0, 80.0])
         .show(ctx, |ui| cpu_ui(ui, &data));
-    egui::Window::new("Colour palette")
+    egui::Window::new(t("Colour palette"))
+        .id(egui::Id::NULL.with("win_palette"))
         .open(palette)
         .default_pos([460.0, 100.0])
         .resizable(false)
         .show(ctx, |ui| palette_ui(ui, &data));
-    egui::Window::new("VRAM tiles")
+    egui::Window::new(t("VRAM tiles"))
+        .id(egui::Id::NULL.with("win_tiles"))
         .open(tiles)
         .default_pos([520.0, 140.0])
         .resizable(false)
@@ -154,7 +158,7 @@ fn cpu_ui(ui: &mut egui::Ui, d: &DebugData) {
     };
     ui.label(
         RichText::new(format!(
-            "CPSR {:08X}   {}{}{}{}  {}{}{}   mode: {}",
+            "CPSR {:08X}   {}{}{}{}  {}{}{}   {}",
             d.cpsr,
             flag(31, "N"),
             flag(30, "Z"),
@@ -163,12 +167,16 @@ fn cpu_ui(ui: &mut egui::Ui, d: &DebugData) {
             flag(7, "I"),
             flag(6, "F"),
             flag(5, "T"),
-            mode_name(d.cpsr)
+            tf("mode: {0}", &[&mode_name(d.cpsr)])
         ))
         .monospace(),
     );
     ui.separator();
-    ui.label(RichText::new("SELECTED I/O REGISTERS").small().color(MUTED));
+    ui.label(
+        RichText::new(t("SELECTED I/O REGISTERS"))
+            .small()
+            .color(MUTED),
+    );
     let dispcnt = io16(&d.io, 0);
     let bgs: String = (0..4)
         .filter(|b| dispcnt >> (8 + b) & 1 != 0)
@@ -184,8 +192,8 @@ fn cpu_ui(ui: &mut egui::Ui, d: &DebugData) {
         ui,
         "DISPCNT",
         format!(
-            "{dispcnt:04X}  mode {}  {bgs}{}",
-            dispcnt & 7,
+            "{dispcnt:04X}  {}  {bgs}{}",
+            tf("mode {0}", &[&(dispcnt & 7)]),
             if dispcnt & 0x1000 != 0 { "OBJ" } else { "" }
         ),
     );
@@ -201,7 +209,7 @@ fn cpu_ui(ui: &mut egui::Ui, d: &DebugData) {
 }
 
 fn palette_ui(ui: &mut egui::Ui, d: &DebugData) {
-    for (title, base) in [("BACKGROUND (BG)", 0usize), ("SPRITES (OBJ)", 256)] {
+    for (title, base) in [(t("BACKGROUND (BG)"), 0usize), (t("SPRITES (OBJ)"), 256)] {
         ui.label(RichText::new(title).small().color(MUTED));
         let cell = 16.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(cell * 16.0), egui::Sense::hover());
@@ -223,13 +231,17 @@ fn palette_ui(ui: &mut egui::Ui, d: &DebugData) {
             if cx < 16 && cy < 16 {
                 let idx = cy * 16 + cx;
                 let c = pal_entry(&d.palette, base + idx);
-                resp.on_hover_text(format!(
-                    "index {idx} (bank {}, colour {})\nBGR555 {c:04X}  R{} G{} B{}",
-                    idx / 16,
-                    idx % 16,
-                    c & 31,
-                    (c >> 5) & 31,
-                    (c >> 10) & 31
+                resp.on_hover_text(tf(
+                    "index {0} (bank {1}, colour {2})\nBGR555 {3}  R{4} G{5} B{6}",
+                    &[
+                        &idx,
+                        &(idx / 16),
+                        &(idx % 16),
+                        &format!("{c:04X}"),
+                        &(c & 31),
+                        &((c >> 5) & 31),
+                        &((c >> 10) & 31),
+                    ],
                 ));
             }
         }
@@ -239,7 +251,7 @@ fn palette_ui(ui: &mut egui::Ui, d: &DebugData) {
 
 fn tiles_ui(ui: &mut egui::Ui, ctx: &egui::Context, d: &DebugData, view: &mut View) {
     ui.horizontal(|ui| {
-        ui.label("Block");
+        ui.label(t("Block"));
         for b in 0..6 {
             let label = if b < 4 {
                 format!("BG {b}")
@@ -253,11 +265,11 @@ fn tiles_ui(ui: &mut egui::Ui, ctx: &egui::Context, d: &DebugData, view: &mut Vi
         ui.selectable_value(&mut view.bpp8, false, "4 bpp");
         ui.selectable_value(&mut view.bpp8, true, "8 bpp");
         if !view.bpp8 {
-            ui.add(egui::Slider::new(&mut view.bank, 0..=15).text("palette bank"));
+            ui.add(egui::Slider::new(&mut view.bank, 0..=15).text(t("palette bank")));
         }
     });
     if d.vram.is_empty() {
-        ui.label(RichText::new("Waiting for data from the emulator…").color(MUTED));
+        ui.label(RichText::new(t("Waiting for data from the emulator…")).color(MUTED));
         return;
     }
     let image = render_tiles(

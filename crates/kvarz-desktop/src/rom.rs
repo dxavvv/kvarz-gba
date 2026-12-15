@@ -3,6 +3,8 @@
 use std::io::Read;
 use std::path::Path;
 
+use crate::i18n::{t, tf};
+
 /// Rozszerzenia ROM-ów Game Boya (innej konsoli – emulator ich nie uruchomi).
 const OTHER_CONSOLES: [&str; 5] = ["gb", "gbc", "nes", "sfc", "smc"];
 
@@ -18,7 +20,7 @@ pub fn load(path: &Path) -> Result<Vec<u8>, String> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let bytes = std::fs::read(path).map_err(|e| format!("Can't read the file: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| tf("Can't read the file: {0}", &[&e]))?;
     let rom = if ext == "zip" || bytes.starts_with(b"PK\x03\x04") {
         from_zip(&bytes)?
     } else {
@@ -30,10 +32,12 @@ pub fn load(path: &Path) -> Result<Vec<u8>, String> {
 
 fn from_zip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes))
-        .map_err(|e| format!("Uszkodzone archiwum ZIP: {e}"))?;
+        .map_err(|e| tf("Corrupt ZIP archive: {0}", &[&e]))?;
     let mut other_console = None;
     for i in 0..zip.len() {
-        let mut file = zip.by_index(i).map_err(|e| format!("Archive error: {e}"))?;
+        let mut file = zip
+            .by_index(i)
+            .map_err(|e| tf("Archive error: {0}", &[&e]))?;
         let name = file
             .name()
             .map(|n| n.to_ascii_lowercase())
@@ -42,7 +46,7 @@ fn from_zip(bytes: &[u8]) -> Result<Vec<u8>, String> {
         if ["gba", "agb", "bin"].contains(&ext.as_str()) {
             let mut data = Vec::with_capacity(file.size() as usize);
             file.read_to_end(&mut data)
-                .map_err(|e| format!("Extraction error: {e}"))?;
+                .map_err(|e| tf("Extraction error: {0}", &[&e]))?;
             return Ok(data);
         }
         if OTHER_CONSOLES.contains(&ext.as_str()) {
@@ -51,7 +55,7 @@ fn from_zip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
     match other_console {
         Some(ext) => Err(other_console_message(&ext)),
-        None => Err("The ZIP archive contains no .gba file".into()),
+        None => Err(t("The ZIP archive contains no .gba file").into()),
     }
 }
 
@@ -60,7 +64,7 @@ pub const BIOS_SIZE: usize = 0x4000;
 
 /// Czyta plik BIOS-u i sprawdza rozmiar (zły plik zawiesiłby emulator, więc odrzucamy go z komunikatem).
 pub fn load_bios(path: &Path) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("Can't read the BIOS file: {e}"))?;
+    let bytes = std::fs::read(path).map_err(|e| tf("Can't read the BIOS file: {0}", &[&e]))?;
     check_bios(&bytes)?;
     Ok(bytes)
 }
@@ -69,9 +73,9 @@ fn check_bios(bytes: &[u8]) -> Result<(), String> {
     if bytes.len() == BIOS_SIZE {
         Ok(())
     } else {
-        Err(format!(
-            "A GBA BIOS is exactly 16 KiB ({BIOS_SIZE} bytes), but this file is {} bytes.",
-            bytes.len()
+        Err(tf(
+            "A GBA BIOS is exactly 16 KiB ({0} bytes), but this file is {1} bytes.",
+            &[&BIOS_SIZE, &bytes.len()],
         ))
     }
 }
@@ -83,8 +87,9 @@ fn other_console_message(ext: &str) -> String {
         "nes" => "NES",
         _ => "SNES",
     };
-    format!(
-        "This is a {console} ROM, and Kvarz only emulates the Game Boy Advance. A .gba file is needed."
+    tf(
+        "This is a {0} ROM, and Kvarz only emulates the Game Boy Advance. A .gba file is needed.",
+        &[&console],
     )
 }
 
@@ -93,10 +98,10 @@ fn validate(rom: &[u8], ext: &str) -> Result<(), String> {
         return Err(other_console_message(ext));
     }
     if rom.len() < 0xC0 {
-        return Err("The file is too small to be a Game Boy Advance ROM.".into());
+        return Err(t("The file is too small to be a Game Boy Advance ROM.").into());
     }
     if rom.len() > 32 * 1024 * 1024 {
-        return Err("The file is larger than 32 MiB – it isn't a GBA ROM.".into());
+        return Err(t("The file is larger than 32 MiB – it isn't a GBA ROM.").into());
     }
     // Nagłówek GB/GBC zawiera w 0x104 logo Nintendo zaczynające się od CE ED 66 66.
     if rom.len() > 0x108 && rom[0x104..0x108] == [0xCE, 0xED, 0x66, 0x66] && !looks_like_gba(rom) {

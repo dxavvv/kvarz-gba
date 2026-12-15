@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use crate::i18n::Lang;
 use crate::keymap::Keymap;
 
 /// Maksymalna długość listy ostatnio otwieranych gier.
@@ -31,6 +32,8 @@ pub struct Config {
     pub skip_intro: bool,
     /// Przypisanie klawiszy (przyciski GBA i skróty).
     pub keymap: Keymap,
+    /// Język interfejsu (domyślnie angielski).
+    pub language: Lang,
 }
 
 impl Default for Config {
@@ -51,6 +54,7 @@ impl Default for Config {
             bios: None,
             skip_intro: true,
             keymap: Keymap::default(),
+            language: Lang::default(),
         }
     }
 }
@@ -110,6 +114,7 @@ impl Config {
                 "volume" => c.volume = value.parse().unwrap_or(1.0f32).clamp(0.0, 1.5),
                 "turbo_speed" => c.turbo_speed = value.parse().unwrap_or(4u32).min(16),
                 "bios" if !value.is_empty() => c.bios = Some(PathBuf::from(value)),
+                "language" => c.language = Lang::from_code(value).unwrap_or_default(),
                 _ => {
                     c.keymap.parse_line(key, value);
                 }
@@ -149,6 +154,7 @@ impl Config {
         if let Some(bios) = &self.bios {
             out += &format!("bios={}\n", bios.display());
         }
+        out += &format!("language={}\n", self.language.code());
         out += &self.keymap.to_lines();
         out
     }
@@ -175,6 +181,7 @@ mod tests {
             ambient: false,
             record_scale: 4,
             mic_gain: 0.75,
+            language: Lang::Pl,
             ..Config::default()
         };
         c.remember(std::path::Path::new("a.gba"));

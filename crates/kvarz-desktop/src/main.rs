@@ -6,6 +6,7 @@ mod avi;
 mod config;
 mod debug;
 mod emu;
+mod i18n;
 mod input;
 mod keymap;
 mod mic;
@@ -49,6 +50,8 @@ OPTIONS:
     --fullscreen         start fullscreen
     --mic                arm the microphone immediately (muted by default; in the window: F7)
     --open <windows>     open tool windows: settings,cpu,palette,tiles,help,about
+    --lang <code>        interface language: en, zh, es, fr, it, pt, de, nl, sv, pl (default: en,
+                         or the one chosen in View -> Language)
     --help               this help
 
 CONTROLS: arrows, X = A, Z = B, A = L, S = R, Enter = Start, Backspace = Select.
@@ -74,6 +77,7 @@ struct Options {
     record: Option<PathBuf>,
     fullscreen: bool,
     mic: bool,
+    lang: Option<i18n::Lang>,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -97,6 +101,7 @@ fn parse_args() -> Result<Options, String> {
         record: None,
         fullscreen: false,
         mic: false,
+        lang: None,
     };
     while let Some(a) = args.next() {
         let mut value = |name: &str| args.next().ok_or_else(|| format!("{name} needs a value"));
@@ -139,6 +144,14 @@ fn parse_args() -> Result<Options, String> {
             "--record" => opts.record = Some(PathBuf::from(value("--record")?)),
             "--fullscreen" => opts.fullscreen = true,
             "--mic" => opts.mic = true,
+            "--lang" => {
+                let code = value("--lang")?;
+                opts.lang = Some(i18n::Lang::from_code(&code).ok_or_else(|| {
+                    format!(
+                        "unknown language \"{code}\" (try: en, zh, es, fr, it, pt, de, nl, sv, pl)"
+                    )
+                })?);
+            }
             "--turbo" => {
                 opts.turbo = Some(
                     value("--turbo")?
@@ -204,6 +217,7 @@ fn run_gui(opts: Options) -> Result<(), String> {
         record: opts.record,
         fullscreen: opts.fullscreen,
         mic: opts.mic,
+        lang: opts.lang,
     };
     eframe::run_native(
         "Kvarz",

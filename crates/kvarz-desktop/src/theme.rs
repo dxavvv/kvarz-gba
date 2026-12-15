@@ -25,7 +25,29 @@ pub const R_SM: f32 = 6.0;
 pub const R_MD: f32 = 10.0;
 pub const R_LG: f32 = 14.0;
 
+/// Podzbiór Noto Sans SC (SIL OFL 1.1) – tylko znaki użyte w tłumaczeniach, ok. 100 KB.
+/// Generowany skryptem `tools/subset_font.py`; licencja w `assets/OFL.txt`.
+const CJK_FONT: &[u8] = include_bytes!("../assets/NotoSansSC-subset.otf");
+
+/// Dokłada chińskie znaki do domyślnych czcionek egui (jako ostatnia czcionka zapasowa).
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "noto-sans-sc".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(CJK_FONT)),
+    );
+    for family in [FontFamily::Proportional, FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .push("noto-sans-sc".to_owned());
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn apply(ctx: &egui::Context) {
+    install_fonts(ctx);
     let mut v = egui::Visuals::dark();
     v.panel_fill = PANEL;
     v.window_fill = Color32::from_rgb(0x18, 0x1B, 0x24);

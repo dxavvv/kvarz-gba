@@ -17,6 +17,7 @@ use gba_core::ppu::{HEIGHT, WIDTH};
 use gba_core::rtc::RtcTime;
 use gba_core::state::Rewind;
 
+use crate::i18n::{t, tf};
 use crate::mic::Mic;
 use crate::record::{self, Recorder};
 use crate::{audio, input, png, video};
@@ -99,15 +100,18 @@ fn describe_save_load(path: &Path, ours: &Path, info: &gba_core::cart::SaveLoad)
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("save");
     let mut parts = Vec::new();
     if path != ours {
-        parts.push(format!("from file {name}"));
+        parts.push(tf("from file {0}", &[&name]));
     }
     if info.format != SaveFormat::Raw {
-        parts.push(format!("format {}", info.format.name()));
+        parts.push(tf("format {0}", &[&info.format.name()]));
     }
     if info.kind_guessed {
-        parts.push(format!("save type guessed from file size: {:?}", info.kind));
+        parts.push(tf(
+            "save type guessed from file size: {0}",
+            &[&format!("{:?}", info.kind)],
+        ));
     }
-    (!parts.is_empty()).then(|| format!("Save loaded ({})", parts.join(", ")))
+    (!parts.is_empty()).then(|| tf("Save loaded ({0})", &[&parts.join(", ")]))
 }
 
 pub fn state_path(rom_path: &Path, slot: u32) -> PathBuf {
@@ -315,7 +319,7 @@ fn emulation_loop(
         None
     };
     if audio_on && audio.is_none() {
-        note.msg("No audio device – playing without sound");
+        note.msg(t("No audio device – playing without sound"));
     }
     let (mut gba, save_note) = machine.build_noted(true);
     note.event(Event::Started(Box::new(gba.rom_info())));
@@ -356,9 +360,9 @@ fn emulation_loop(
                             Ok(r) => {
                                 recorder = Some(r);
                                 sh.recording.store(true, Relaxed);
-                                note.msg(format!("Recording: {}", path.display()));
+                                note.msg(tf("Recording: {0}", &[&path.display()]));
                             }
-                            Err(e) => note.msg(format!("Can't start recording: {e}")),
+                            Err(e) => note.msg(tf("Can't start recording: {0}", &[&e])),
                         }
                     }
                 }
@@ -367,15 +371,14 @@ fn emulation_loop(
                     if mic.is_none() {
                         match Mic::open(record::AUDIO_RATE) {
                             Ok(m) => {
-                                note.msg(format!(
-                                    "Microphone on: {} ({} Hz)",
-                                    m.device_name,
-                                    m.device_rate()
+                                note.msg(tf(
+                                    "Microphone on: {0} ({1} Hz)",
+                                    &[&m.device_name, &m.device_rate()],
                                 ));
                                 mic = Some(m);
                                 sh.mic_on.store(true, Relaxed);
                             }
-                            Err(e) => note.msg(format!("Microphone: {e}")),
+                            Err(e) => note.msg(tf("Microphone: {0}", &[&e])),
                         }
                     }
                 }
@@ -383,7 +386,7 @@ fn emulation_loop(
                     if mic.take().is_some() {
                         sh.mic_on.store(false, Relaxed);
                         sh.mic_level.store(0, Relaxed);
-                        note.msg("Microphone muted");
+                        note.msg(t("Microphone muted"));
                     }
                 }
                 Cmd::Reset => {
@@ -395,7 +398,7 @@ fn emulation_loop(
                     }
                     cheats_applied = true;
                     rewind.clear();
-                    note.msg("Reset");
+                    note.msg(t("Reset"));
                 }
                 Cmd::SaveState(slot) => {
                     let ok = std::fs::write(machine.state_path(slot), gba.save_state()).is_ok();
@@ -404,9 +407,9 @@ fn emulation_loop(
                         thumbnail(gba.framebuffer()),
                     );
                     note.msg(if ok {
-                        format!("State saved to slot {slot}")
+                        tf("State saved to slot {0}", &[&slot])
                     } else {
-                        "Failed to save the state".to_owned()
+                        t("Failed to save the state").to_owned()
                     });
                     note.event(Event::SlotChanged(slot));
                 }
@@ -414,11 +417,11 @@ fn emulation_loop(
                     Ok(bytes) => match gba.load_state(&bytes) {
                         Ok(()) => {
                             rewind.clear();
-                            note.msg(format!("State loaded from slot {slot}"));
+                            note.msg(tf("State loaded from slot {0}", &[&slot]));
                         }
-                        Err(e) => note.msg(format!("Couldn't load the state: {e}")),
+                        Err(e) => note.msg(tf("Couldn't load the state: {0}", &[&e])),
                     },
-                    Err(_) => note.msg(format!("Slot {slot} is empty")),
+                    Err(_) => note.msg(tf("Slot {0} is empty", &[&slot])),
                 },
                 Cmd::Screenshot(dir) => {
                     screenshot_n += 1;
@@ -428,8 +431,8 @@ fn emulation_loop(
                     ));
                     let data = png::encode(gba.framebuffer(), WIDTH, HEIGHT, 2);
                     match std::fs::write(&path, data) {
-                        Ok(()) => note.msg(format!("Screenshot: {}", path.display())),
-                        Err(e) => note.msg(format!("Couldn't save the screenshot: {e}")),
+                        Ok(()) => note.msg(tf("Screenshot: {0}", &[&path.display()])),
+                        Err(e) => note.msg(tf("Couldn't save the screenshot: {0}", &[&e])),
                     }
                 }
             }
@@ -626,16 +629,18 @@ fn finish_recording(recorder: &mut Option<Recorder>, sh: &Shared, note: &Notifie
     sh.recording.store(false, Relaxed);
     match r.finish() {
         Ok(summary) => {
-            note.msg(format!(
-                "Recording saved: {} ({:.1} s, {} frames, {:.1} MB)",
-                summary.path.display(),
-                summary.seconds,
-                summary.frames,
-                summary.bytes as f32 / 1e6
+            note.msg(tf(
+                "Recording saved: {0} ({1} s, {2} frames, {3} MB)",
+                &[
+                    &summary.path.display(),
+                    &format!("{:.1}", summary.seconds),
+                    &summary.frames,
+                    &format!("{:.1}", summary.bytes as f32 / 1e6),
+                ],
             ));
             note.event(Event::RecordingStopped(summary));
         }
-        Err(e) => note.msg(format!("Recording error: {e}")),
+        Err(e) => note.msg(tf("Recording error: {0}", &[&e])),
     }
 }
 
@@ -708,7 +713,7 @@ fn flush_save(pending: &mut Option<(Vec<u8>, Instant)>, path: &Path, note: &Noti
                 eprintln!("saved: {}", path.display());
                 note.event(Event::SaveWritten);
             }
-            Err(e) => note.msg(format!("Couldn't write {}: {e}", path.display())),
+            Err(e) => note.msg(tf("Couldn't write {0}: {1}", &[&path.display(), &e])),
         }
     }
 }

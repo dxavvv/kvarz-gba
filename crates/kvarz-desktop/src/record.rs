@@ -18,6 +18,7 @@ use gba_core::ppu::{HEIGHT, WIDTH};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 
 use crate::avi::{AviParams, AviWriter, MAX_FILE_BYTES};
+use crate::i18n::t;
 
 /// Częstotliwość próbkowania dźwięku w pliku (rdzeń daje 65 536 Hz, co niektóre odtwarzacze znoszą źle).
 pub const AUDIO_RATE: u32 = 48_000;
@@ -124,8 +125,8 @@ impl Recorder {
         match self.join.take() {
             Some(j) => j
                 .join()
-                .unwrap_or_else(|_| Err(io::Error::other("the recording thread crashed"))),
-            None => Err(io::Error::other("the recording has already finished")),
+                .unwrap_or_else(|_| Err(io::Error::other(t("the recording thread crashed")))),
+            None => Err(io::Error::other(t("the recording has already finished"))),
         }
     }
 }
