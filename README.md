@@ -139,6 +139,10 @@ The log says which format was detected; saves are always written back as plain r
 
 > **Honest caveat:** the No$GBA RLE byte order and the libretro layout follow documentation, but were not checked against real files from those emulators (the tests use synthetic data built from the specs). If one of your saves doesn't load, please [open an issue](https://github.com/dxavvv/kvarz-gba/issues).
 
+### Windows says "unknown publisher" / SmartScreen
+
+Kvarz is a small free project and its `.exe` is **not code-signed** (a signing certificate costs money), so Windows SmartScreen may show *"Windows protected your PC"* the first time. That is a reputation warning, not a detection. Click **More info → Run anyway**. You can verify the download against the `SHA256SUMS.txt` attached to each release (`certutil -hashfile kvarz-windows-x86_64.zip SHA256`), and the binary is built from this repository by the public [release workflow](.github/workflows/release.yml), so you can also just build it yourself.
+
 ### Do I need a BIOS?
 
 **No.** Kvarz includes a built-in replacement BIOS (high-level emulation, written from public documentation) and that is what runs by default — there is nothing to download or place anywhere. The real GBA BIOS is Nintendo's copyrighted code, so Kvarz can't ship it.

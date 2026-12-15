@@ -60,6 +60,8 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      - name: Checksums
+        run: cd assets && sha256sum kvarz-* > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Create the release (or add files to an existing one)
         env:
           GH_TOKEN: ${{ github.token }}
