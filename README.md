@@ -62,7 +62,7 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 
 ## Quick start
 
-**Prebuilt (Windows):** download `kvarz-windows-x86_64.zip` from the [latest release](https://github.com/dxavvv/kvarz-gba/releases/latest), unzip, run `kvarz.exe`, then drop a `.gba` (or a `.zip` containing one) on the window. Linux and macOS archives are attached to releases when available.
+**Prebuilt:** download the archive for your system from the [latest release](https://github.com/dxavvv/kvarz-gba/releases/latest) — `kvarz-windows-x86_64.zip`, `kvarz-linux-x86_64.tar.gz` or `kvarz-macos-arm64.tar.gz` (Apple Silicon) — extract it and run `kvarz.exe` / `./kvarz`, then drop a `.gba` (or a `.zip` containing one) on the window. The Linux and macOS builds come straight from CI and have not been tested by hand yet; on macOS, right-click → Open the first time (the app isn't notarised).
 
 **From source** (recent stable Rust; on Linux also install `libasound2-dev` and `libudev-dev`):
 
