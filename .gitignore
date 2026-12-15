@@ -1,0 +1,22 @@
+# build output
+/target
+/dist
+
+# game data must never be committed: ROMs, BIOS dumps, saves, states, recordings
+*.gba
+*.gbc
+*.gb
+*.agb
+*.srm
+*.sav
+*.dsv
+*.ss[1-9]
+*.avi
+bios.bin
+gba_bios*
+
+# editor / OS noise
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+authors = ["dxavvv"]
+keywords = ["gba", "emulator", "game-boy-advance", "arm7tdmi"]
+categories = ["emulators"]
+
+# Kryterium akceptacji #5: rdzeń bez `unsafe`. `forbid` jest egzekwowane
+# przez kompilator dla każdego crate'a, który ma `[lints] workspace = true`.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+opt-level = 1 # emulacja w trybie debug 0 jest boleśnie wolna
+
+[profile.release]
+lto = "fat"
+panic = "abort"
+codegen-units = 1
