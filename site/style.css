@@ -22,6 +22,19 @@ h1{margin:.2em 0 0;font-size:clamp(3rem,9vw,5.5rem);font-weight:300;letter-spaci
 .btn.primary{background:var(--accent);border-color:var(--accent);color:#06211f}.btn.primary:hover{filter:brightness(1.08)}
 .meta{color:var(--dim);font-size:.9rem;margin:1.1em 0 2.4em}
 .hero-shot{width:min(1100px,100%);height:auto;border-radius:var(--r);border:1px solid var(--line);box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 1px rgba(255,255,255,.02)}
+/* clickable screenshots: grow slightly on hover, open the lightbox on click */
+.zoomable{cursor:zoom-in;transition:transform .2s ease,border-color .2s ease,box-shadow .2s ease;position:relative}
+.zoomable:hover,.zoomable:focus-visible{transform:scale(1.03);border-color:rgba(63,208,196,.55);box-shadow:0 18px 50px rgba(0,0,0,.55);z-index:2;outline:none}
+.hero-shot.zoomable:hover,.hero-shot.zoomable:focus-visible{transform:scale(1.015)}
+.lightbox{position:fixed;inset:0;z-index:100;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:3vh 3vw;background:rgba(6,8,13,.88);backdrop-filter:blur(8px);opacity:0;visibility:hidden;transition:opacity .2s ease,visibility .2s}
+.lightbox.open{opacity:1;visibility:visible}
+.lightbox img{max-width:94vw;max-height:84vh;width:auto;height:auto;border-radius:12px;border:1px solid var(--line);box-shadow:0 30px 90px rgba(0,0,0,.7);transform:scale(.96);transition:transform .2s ease;cursor:default}
+.lightbox.open img{transform:scale(1)}
+.lightbox .lb-caption{color:var(--dim);font-size:.95rem;text-align:center;max-width:80ch}
+.lightbox .lb-close{position:absolute;top:16px;right:20px;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--panel);color:var(--text);font-size:1.6rem;line-height:1;cursor:pointer;transition:border-color .15s,background .15s}
+.lightbox .lb-close:hover,.lightbox .lb-close:focus-visible{border-color:var(--accent);background:var(--raised);outline:none}
+body.lb-open{overflow:hidden}
+@media (prefers-reduced-motion:reduce){.zoomable,.lightbox,.lightbox img{transition:none}}
 .section{max-width:1100px;margin:0 auto;padding:64px clamp(16px,4vw,48px) 8px}
 h2{font-size:clamp(1.6rem,3.4vw,2.2rem);font-weight:500;margin:0 0 1.1em;text-align:center}
 h3{margin:.1em 0 .4em;font-size:1.1rem;font-weight:600}

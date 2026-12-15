@@ -1,3 +1,50 @@
+// Lightbox: click a screenshot to enlarge it; close with the X, a click outside
+// the picture, or Escape.
+(function () {
+  var shots = document.querySelectorAll('img.zoomable');
+  if (!shots.length) return;
+  var box = document.createElement('div');
+  box.className = 'lightbox';
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-modal', 'true');
+  box.setAttribute('aria-label', 'Enlarged screenshot');
+  box.innerHTML = '<button class="lb-close" type="button" aria-label="Close">&times;</button>' +
+    '<img alt=""><div class="lb-caption"></div>';
+  document.body.appendChild(box);
+  var big = box.querySelector('img'), cap = box.querySelector('.lb-caption');
+  var closeBtn = box.querySelector('.lb-close'), last = null;
+
+  function open(img) {
+    last = img;
+    big.src = img.currentSrc || img.src;
+    big.alt = img.alt;
+    var fc = img.closest('figure') && img.closest('figure').querySelector('figcaption');
+    cap.textContent = fc ? fc.textContent : img.alt;
+    box.classList.add('open');
+    document.body.classList.add('lb-open');
+    closeBtn.focus();
+  }
+  function close() {
+    box.classList.remove('open');
+    document.body.classList.remove('lb-open');
+    if (last) last.focus({ preventScroll: true });
+  }
+
+  shots.forEach(function (img) {
+    img.tabIndex = 0;
+    img.setAttribute('role', 'button');
+    img.addEventListener('click', function () { open(img); });
+    img.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(img); }
+    });
+  });
+  // A click anywhere except on the enlarged picture closes it.
+  box.addEventListener('click', function (e) { if (e.target !== big) close(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && box.classList.contains('open')) close();
+  });
+})();
+
 // Fills in the live release version and fixes repo links when the page is
 // served from GitHub Pages (https://<owner>.github.io/<repo>/).
 (function () {
