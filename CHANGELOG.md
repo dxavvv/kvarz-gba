@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* Fully remappable keyboard: console buttons and all shortcuts, with swap-on-conflict, saved in `kvarz.ini`. Key hints in menus and tooltips follow the bindings.
+* Roomier side panel: padding around the contents, a divider line from the game view, wider cards, full-width save-state thumbnails, Save/Load buttons above the grid.
+* BIOS: *File → Choose BIOS file…*, clearer settings text, and files that aren't 16 KiB are rejected instead of being loaded.
+
 ## 0.1.0
 
 First public release.

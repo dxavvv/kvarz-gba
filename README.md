@@ -56,7 +56,9 @@ With no argument you get the start screen (open button, recent games, drag-and-d
 
 ### Controls
 
-Keyboard or gamepad: arrows = D-pad, `X` = A, `Z` = B, `A` = L, `S` = R, `Enter` = Start, `Backspace` = Select.
+Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, `A` = L, `S` = R, `Enter` = Start, `Backspace` = Select.
+
+**Every key is remappable** — *Help → Controls* (or *Settings → Key bindings*): click a key, press the new one. A key that is already taken is swapped with its owner, so there are never conflicts; `1`–`9`, `Esc` and `Ctrl+O` are fixed. Bindings are stored in `kvarz.ini`.
 
 | Key | Action |
 |---|---|
@@ -71,7 +73,7 @@ Keyboard or gamepad: arrows = D-pad, `X` = A, `Z` = B, `A` = L, `S` = R, `Enter`
 | `F12` | screenshot |
 | `F8` | start / stop recording |
 | `F7` | microphone on / muted (affects recordings only) |
-| `F11` / double-click, `Esc` | fullscreen / leave it |
+| `F11` / double-click, `Esc` | fullscreen / leave it (shortcuts below are the defaults) |
 | `F1` | side panel |
 | `Ctrl+O` | open ROM |
 
@@ -114,6 +116,12 @@ The save next to the ROM (`game.sav`; `.srm` and `.dsv` are also looked for) is 
 The log says which format was detected; saves are always written back as plain raw files. Only battery saves are imported — other emulators' *save states* use incompatible formats.
 
 > **Honest caveat:** the No$GBA RLE byte order and the libretro layout follow documentation, but were not checked against real files from those emulators (the tests use synthetic data built from the specs). If one of your saves doesn't load, please open an issue.
+
+### Do I need a BIOS?
+
+**No.** Kvarz includes a built-in replacement BIOS (high-level emulation, written from public documentation) and that is what runs by default — there is nothing to download or place anywhere. The real GBA BIOS is Nintendo's copyrighted code, so Kvarz can't ship it.
+
+If you want the real one (a 16 KiB dump from your own console, usually `gba_bios.bin`): *File → Choose BIOS file…*, *Settings → BIOS file*, or `--bios <file>`. It takes effect the next time you open a game; with *Skip the logo animation* turned off you also get the real boot logo. Files that aren't exactly 16 KiB are refused with a message. Only the built-in BIOS is exercised by the test suites here — no real BIOS image was available to verify that path.
 
 ## Accuracy and known limitations
 
