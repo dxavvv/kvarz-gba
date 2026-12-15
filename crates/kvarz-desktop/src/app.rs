@@ -112,6 +112,8 @@ pub struct App {
     rebinding: Option<Action>,
     /// Przycisk konsoli, któremu przypisujemy przycisk pada (czekamy na wciśnięcie na padzie).
     pad_rebinding: Option<Action>,
+    /// Odczyt pada na czas przypisywania, gdy nie działa żadna gra.
+    learn_pads: Option<input::Pads>,
     ui_frames: u32,
     ui_shot: Option<(PathBuf, u32)>,
     shot_requested: bool,
@@ -169,6 +171,7 @@ impl App {
             tab_held: false,
             rebinding: None,
             pad_rebinding: None,
+            learn_pads: None,
             ui_frames: 0,
             ui_shot: launch.ui_shot,
             shot_requested: false,
@@ -435,14 +438,21 @@ impl App {
             }
         });
         self.tab_held = tab;
-        // Przypisywanie przycisku pada: czekamy, aż wątek emulacji zgłosi wciśnięty przycisk.
+        // Przypisywanie przycisku pada: czekamy na wciśnięcie na padzie. Przy działającej grze
+        // zgłasza je wątek emulacji, bez gry – własna, tymczasowa instancja `Pads`.
         if let Some(action) = self.pad_rebinding {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.pad_rebinding = None;
-            } else if let Some(e) = &self.emu {
-                if let Some(b) = input::PadButton::from_code(e.shared.pad_last.swap(0, Relaxed)) {
+            } else {
+                let pressed = match &self.emu {
+                    Some(e) => input::PadButton::from_code(e.shared.pad_last.swap(0, Relaxed)),
+                    None => self.learn_pads.get_or_insert_with(input::Pads::new).poll(),
+                };
+                if let Some(b) = pressed {
                     let other = self.cfg.pad.set(action, b);
-                    if let Ok(mut m) = e.shared.pad_map.lock() {
+                    if let Some(e) = &self.emu
+                        && let Ok(mut m) = e.shared.pad_map.lock()
+                    {
                         *m = self.cfg.pad.clone();
                     }
                     self.pad_rebinding = None;
@@ -452,8 +462,9 @@ impl App {
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(50));
                 }
-            } else {
-                self.pad_rebinding = None;
+            }
+            if self.pad_rebinding.is_none() {
+                self.learn_pads = None; // nie trzymamy otwartego kontrolera bez potrzeby
             }
         }
         // Podczas przypisywania klawisza (Ustawienia → Controls) gra i skróty są wyciszone:
@@ -2242,17 +2253,10 @@ impl App {
                                     .to_owned()
                             };
                             if widgets::key_button(ui, &pad_text, pad_waiting).clicked() {
-                                if self.emu.is_none() {
-                                    self.toast(t(
-                                        "Load a game first – the gamepad is read while it runs",
-                                    ));
-                                } else {
-                                    self.pad_rebinding =
-                                        if pad_waiting { None } else { Some(*action) };
-                                    self.rebinding = None;
-                                    if let Some(e) = &self.emu {
-                                        e.shared.pad_last.store(0, Relaxed);
-                                    }
+                                self.pad_rebinding = if pad_waiting { None } else { Some(*action) };
+                                self.rebinding = None;
+                                if let Some(e) = &self.emu {
+                                    e.shared.pad_last.store(0, Relaxed);
                                 }
                             }
                         }

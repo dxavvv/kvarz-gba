@@ -165,7 +165,7 @@ Known limitations:
 * No GPIO devices apart from the RTC (no Boktai solar sensor, gyro, rumble).
 * Sprites are rendered from the current OAM/VRAM state (hardware fetches them a line earlier); windows are range compares rather than the hardware's state machine.
 * Translations were written without native review — corrections are welcome. Source comments are in Polish (they cite the relevant GBATEK sections).
-* Gamepad buttons are remapped while a game is running (the pad is only read then); the left stick always acts as the D-pad.
+* The left stick always acts as the D-pad (it can't be rebound).
 * The Windows build opens a console window alongside the GUI.
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
