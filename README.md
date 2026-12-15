@@ -1,58 +1,77 @@
 <div align="center">
 
-<img src="site/assets/logo.svg" alt="Kvarz" width="120">
+<img src="site/assets/logo.svg" alt="Kvarz" width="128">
 
 # Kvarz
 
-**A clean, fast Game Boy Advance emulator written in 100 % safe Rust.**
+### A clean, fast Game Boy Advance emulator written in 100 % safe Rust
 
-[![CI](../../actions/workflows/ci.yml/badge.svg)](../../actions/workflows/ci.yml)
+Sharp pixels · rewind · gameplay recording with optional mic · saves from other emulators · remappable keys
+
+[![CI](https://github.com/dxavvv/kvarz-gba/actions/workflows/ci.yml/badge.svg)](https://github.com/dxavvv/kvarz-gba/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/dxavvv/kvarz-gba?include_prereleases&color=3fd0c4)](https://github.com/dxavvv/kvarz-gba/releases/latest)
 [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-3fd0c4)](#license)
-![Rust](https://img.shields.io/badge/rust-2024%20edition-orange)
-![unsafe](https://img.shields.io/badge/unsafe-forbidden-brightgreen)
+![Rust 2024](https://img.shields.io/badge/rust-2024%20edition-orange)
+![unsafe: forbidden](https://img.shields.io/badge/unsafe-forbidden-brightgreen)
 
-[**Download**](../../releases/latest) · [Features](#features) · [Quick start](#quick-start) · [Accuracy](#accuracy-and-known-limitations) · [Architecture](docs/ARCHITECTURE.md)
+[**⬇ Download**](https://github.com/dxavvv/kvarz-gba/releases/latest) ·
+[Website](https://dxavvv.github.io/kvarz-gba/) ·
+[Features](#features) ·
+[Quick start](#quick-start) ·
+[Accuracy](#accuracy-and-known-limitations) ·
+[Architecture](docs/ARCHITECTURE.md)
 
-<img src="site/assets/game-tests.png" alt="Kvarz running a test ROM" width="860">
+<br>
+
+<img src="site/assets/ui-mic.png" alt="Kvarz with the side panel, recording controls and microphone armed" width="900">
 
 </div>
 
-> Kvarz (from *kwarc*, Polish for quartz) is named after the crystal that clocks the ARM7TDMI at 16.78 MHz.
-> Screenshots here use freely licensed homebrew test ROMs. **Kvarz ships no commercial games and no console BIOS.**
+> **Kvarz ships no commercial games and no console BIOS** — it runs the games *you* own, and a built-in replacement BIOS means there is nothing else to install. Screenshots in this repository use freely licensed homebrew test ROMs.
+
+## Why Kvarz?
+
+Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims at both: **verified against hardware test suites**, and **pleasant to actually use** — one consistent dark interface, crisp picture at any size, and the little things (recording, rewind, key remapping) built in rather than bolted on. The whole thing is plain safe Rust — the compiler enforces `unsafe_code = "forbid"` for every crate — so it is also meant to be a codebase you can read.
 
 ## Features
 
 | | |
 |---|---|
-| **Sharp pixels** | Whole-number upscaling plus a linear filter for the fractional remainder: crisp at any window size, always 3:2. A blurred "ambient" fill of the game's own colours replaces black bars. |
-| **Recording** | One click or `F8` writes a standard AVI (MJPEG video + PCM audio, no ffmpeg needed). Optional **microphone** is muted by default — click the mic button (`F7`) to mix your voice in, with a live level meter. |
-| **Rewind & turbo** | Hold `R` to rewind ~40 s. Turbo ×2…×16 or uncapped. Exact-clock pacing gives 59.7 FPS rather than "about 60". |
-| **Saves from other emulators** | Battery saves from mGBA, VBA/VBA-M, No$GBA, DeSmuME, RetroArch and flashcarts are recognised. See [below](#save-files). |
-| **Save states & cheats** | 9 slots with thumbnails, CRC-checked. GameShark / Action Replay raw codes. |
-| **Polished UI** | One consistent dark style: start screen with recent games, side panel, fullscreen with a floating HUD, settings, built-in CPU/VRAM inspectors, gamepad support. |
-| **Readable code** | Zero `unsafe` in the whole workspace (compiler-enforced), a platform-independent core, hundreds of unit tests. |
+| 🔍 **Sharp pixels** | Whole-number upscaling plus a linear filter for the fractional remainder: crisp at any window size, always 3:2. An optional blurred "ambient" fill from the game's own colours replaces black bars. |
+| 🎙 **Recording + mic** | One click or `F8` records to a standard AVI (MJPEG video + PCM audio — no ffmpeg needed). The **microphone is muted by default**; arm it with the mic button (`F7`) to mix your voice into the recording, with a live level meter. |
+| ⏪ **Rewind & turbo** | Hold `R` to rewind ~40 s. Turbo ×2…×16 or uncapped. Pacing is driven by an exact clock — 59.7 FPS, not "about 60". |
+| 💾 **Saves from other emulators** | Battery saves from mGBA, VBA/VBA-M, No$GBA, DeSmuME, RetroArch and flashcarts are recognised ([details](#save-files)). |
+| ⌨ **Remappable keys** | Every console button and shortcut can be rebound; clashes are swapped automatically. Gamepads work out of the box. |
+| 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. GameShark / Action Replay raw codes. |
+| 🖥 **Polished UI** | Start screen with recent games, side panel, fullscreen with a floating HUD, settings, built-in CPU / palette / VRAM-tile / layer inspectors. |
+| 🦀 **Readable code** | Zero `unsafe` in the whole workspace, a platform-independent core, 200+ unit tests, hardware-test integration. |
 
-<details>
-<summary><b>More screenshots</b></summary>
+## Screenshots
 
-| | |
-|---|---|
-| ![Start screen](site/assets/ui-welcome.png) | ![Microphone armed](site/assets/ui-mic.png) |
-| ![Settings](site/assets/ui-settings.png) | ![Debug windows](site/assets/ui-debug.png) |
-
-</details>
+<table>
+<tr>
+<td width="50%"><img src="site/assets/ui-welcome.png" alt="Start screen"><br><sub><b>Start screen</b> — drop a <code>.gba</code> or <code>.zip</code> on the window</sub></td>
+<td width="50%"><img src="site/assets/ui-settings.png" alt="Settings"><br><sub><b>Settings</b> — scaling, ambient fill, colour correction…</sub></td>
+</tr>
+<tr>
+<td width="50%"><img src="site/assets/ui-help.png" alt="Key bindings"><br><sub><b>Key bindings</b> — click a key, press the new one</sub></td>
+<td width="50%"><img src="site/assets/ui-debug.png" alt="CPU registers and VRAM tiles"><br><sub><b>Inspectors</b> — CPU registers and VRAM tiles</sub></td>
+</tr>
+</table>
 
 ## Quick start
 
-**Prebuilt:** grab `kvarz-windows-x86_64.zip` from the [latest release](../../releases/latest), unzip, run `kvarz.exe`, then drop a `.gba` (or a `.zip` containing one) on the window.
+**Prebuilt (Windows):** download `kvarz-windows-x86_64.zip` from the [latest release](https://github.com/dxavvv/kvarz-gba/releases/latest), unzip, run `kvarz.exe`, then drop a `.gba` (or a `.zip` containing one) on the window. Linux and macOS archives are attached to releases when available.
 
-**From source** (recent stable Rust; on Linux also `libasound2-dev` and `libudev-dev`):
+**From source** (recent stable Rust; on Linux also install `libasound2-dev` and `libudev-dev`):
 
-```
+```sh
+git clone https://github.com/dxavvv/kvarz-gba
+cd kvarz-gba
 cargo run --release -p kvarz-desktop -- path/to/game.gba
 ```
 
-With no argument you get the start screen (open button, recent games, drag-and-drop). Game Boy / Game Boy Color ROMs are detected and rejected with a clear message.
+With no argument you get the start screen (open button, recent games, drag-and-drop). Game Boy / Game Boy Color ROMs are detected and refused with a clear message.
 
 ### Controls
 
@@ -60,7 +79,7 @@ Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, 
 
 **Every key is remappable** — *Help → Controls* (or *Settings → Key bindings*): click a key, press the new one. A key that is already taken is swapped with its owner, so there are never conflicts; `1`–`9`, `Esc` and `Ctrl+O` are fixed. Bindings are stored in `kvarz.ini`.
 
-| Key | Action |
+| Default key | Action |
 |---|---|
 | `Tab` / `Space` | turbo (hold / toggle); ×2…×16 or uncapped in settings |
 | `R` (hold) | rewind |
@@ -73,11 +92,12 @@ Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, 
 | `F12` | screenshot |
 | `F8` | start / stop recording |
 | `F7` | microphone on / muted (affects recordings only) |
-| `F11` / double-click, `Esc` | fullscreen / leave it (shortcuts below are the defaults) |
+| `F11` / double-click, `Esc` | fullscreen / leave it |
 | `F1` | side panel |
 | `Ctrl+O` | open ROM |
 
-### Command line
+<details>
+<summary><b>Command-line options</b></summary>
 
 | Option | Meaning |
 |---|---|
@@ -92,9 +112,11 @@ Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, 
 | `--fullscreen` | start fullscreen |
 | `--headless N` `--screenshot f.png` `--wav f.wav` | run N frames without a window (testing) |
 | `--keys "120+10=start"` | scripted key presses (testing) |
-| `--ui-shot f.png` `--ui-frames N` `--open settings,cpu,tiles` | window screenshots (used for these images) |
+| `--ui-shot f.png` `--ui-frames N` `--open settings,cpu,tiles` | window screenshots (used for the images here) |
 
 Cheat files: one code per line (`0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 16-bit, `2AAAAAAA VVVVVVVV` 32-bit), comments after `#`, `;` or `//`.
+
+</details>
 
 ### Recording and the microphone
 
@@ -115,7 +137,7 @@ The save next to the ROM (`game.sav`; `.srm` and `.dsv` are also looked for) is 
 
 The log says which format was detected; saves are always written back as plain raw files. Only battery saves are imported — other emulators' *save states* use incompatible formats.
 
-> **Honest caveat:** the No$GBA RLE byte order and the libretro layout follow documentation, but were not checked against real files from those emulators (the tests use synthetic data built from the specs). If one of your saves doesn't load, please open an issue.
+> **Honest caveat:** the No$GBA RLE byte order and the libretro layout follow documentation, but were not checked against real files from those emulators (the tests use synthetic data built from the specs). If one of your saves doesn't load, please [open an issue](https://github.com/dxavvv/kvarz-gba/issues).
 
 ### Do I need a BIOS?
 
@@ -138,19 +160,43 @@ Known limitations:
 * No GPIO devices apart from the RTC (no Boktai solar sensor, gyro, rumble).
 * Sprites are rendered from the current OAM/VRAM state (hardware fetches them a line earlier); windows are range compares rather than the hardware's state machine.
 * The interface is English-only for now; source comments are in Polish (they cite the relevant GBATEK sections).
+* Gamepad buttons can't be remapped yet.
 * The Windows build opens a console window alongside the GUI.
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Building and testing
 
-```
+```sh
 cargo build --release -p kvarz-desktop      # target/release/kvarz(.exe)
 cargo test --workspace                      # unit + system tests
 cargo clippy --all-targets -- -D warnings
 ```
 
 Conformance ROMs and hardware tests are opt-in via environment variables; see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#testing).
+
+## Project layout
+
+```
+crates/
+├─ gba-core/        the emulator core — CPU, bus, PPU, APU, cartridge, saves, BIOS (no unsafe, no platform deps)
+└─ kvarz-desktop/   the `kvarz` app — egui UI, audio, gamepads, recording, microphone
+site/               the GitHub Pages website (static, English)
+docs/               architecture notes
+```
+
+## Roadmap
+
+- [ ] Translations (the interface is English-only for now)
+- [ ] Gamepad remapping
+- [ ] Link cable (SIO) over the network
+- [ ] More GPIO devices (solar sensor, gyro, rumble)
+- [ ] Hide the console window on Windows
+- [ ] Verified Linux and macOS release builds
+
+## Contributing
+
+Bug reports with a save state or a `--keys` script are gold. Please **don't attach commercial ROMs** — name the game and region instead. Run `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test --workspace` before sending a pull request. Contributions are accepted under the project license (GPL-3.0).
 
 ## Legal
 
@@ -160,10 +206,14 @@ Kvarz is an emulator. It does not contain, distribute or help you obtain commerc
 
 Copyright (C) 2026 dxavvv.
 
-Kvarz is free software licensed under the **GNU General Public License, version 3** ([LICENSE](LICENSE)). You may use, study, modify and share it, but anyone who distributes a modified version (or a program built on Kvarz) must publish the complete source under the same license and keep the copyright notices. Contributions are accepted under the same license.
+Kvarz is free software licensed under the **GNU General Public License, version 3** ([LICENSE](LICENSE)). You may use, study, modify and share it, but anyone who distributes a modified version (or a program built on Kvarz) must publish the complete source under the same license and keep the copyright notices.
 
 Third-party crates ([egui](https://github.com/emilk/egui), [cpal](https://github.com/RustAudio/cpal), [gilrs](https://gitlab.com/gilrs-project/gilrs), [rfd](https://github.com/PolyMeilex/rfd), [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder), [zip](https://github.com/zip-rs/zip2), [chrono](https://github.com/chronotope/chrono)) keep their own (GPL-compatible) licenses; `gilrs` is MPL-2.0. egui bundles fonts under their own permissive licenses.
 
 ## Acknowledgements
 
 The community that documents this hardware: [GBATEK](https://problemkaputt.de/gbatek.htm) by Martin Korth, and the test suites by Julian Smolka (jsmolka), DenSinH and the NanoBoyAdvance team (nba-emu). Kvarz is an original implementation written from public documentation; no source code from other emulators is included.
+
+---
+
+<div align="center"><sub>Named after <i>kwarc</i>, Polish for quartz — the crystal that clocks the ARM7TDMI at 16.78 MHz.</sub></div>
