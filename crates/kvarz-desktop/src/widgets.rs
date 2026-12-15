@@ -299,7 +299,7 @@ pub fn icon_button(
     icon: Icon,
     active: bool,
     tint: Option<Color32>,
-    tip: &str,
+    tip: impl AsRef<str>,
 ) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let hot = resp.hovered();
@@ -322,7 +322,7 @@ pub fn icon_button(
         TEXT
     };
     paint_icon(p, rect.center(), size * 0.62, icon, fg);
-    resp.on_hover_text(tip)
+    resp.on_hover_text(tip.as_ref())
 }
 
 /// Karta: wypełniona powierzchnia z zaokrągleniem i marginesem; zajmuje całą dostępną szerokość.
@@ -330,7 +330,7 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(CARD)
         .corner_radius(R_MD)
-        .inner_margin(12.0)
+        .inner_margin(14.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui);
@@ -456,6 +456,21 @@ pub fn keycap(ui: &mut Ui, text: &str) {
         .show(ui, |ui| {
             ui.label(egui::RichText::new(text).small().monospace().color(ACCENT));
         });
+}
+
+/// Klikalny „kapsel” klawisza (do przypisywania skrótów); `waiting` = czeka na naciśnięcie klawisza.
+pub fn key_button(ui: &mut Ui, text: &str, waiting: bool) -> egui::Response {
+    let color = if waiting { crate::theme::REC } else { ACCENT };
+    let button = egui::Button::new(egui::RichText::new(text).monospace().color(color))
+        .min_size(vec2(104.0, 24.0))
+        .fill(if waiting {
+            crate::theme::CARD_HOVER
+        } else {
+            RAISED
+        })
+        .stroke(Stroke::new(1.0, if waiting { color } else { LINE }))
+        .corner_radius(R_SM);
+    ui.add(button)
 }
 
 /// Wskaźnik poziomu sygnału (0–1): poziomy pasek, zielony → czerwony przy przesterowaniu.

@@ -7,6 +7,7 @@ mod config;
 mod debug;
 mod emu;
 mod input;
+mod keymap;
 mod mic;
 mod png;
 mod record;
@@ -221,7 +222,7 @@ fn egui_size(scale: u32) -> [f32; 2] {
 fn run_headless(rom_path: &Path, frames: u32, opts: &Options) -> Result<(), String> {
     let rom = rom::load(rom_path)?;
     let bios = match &opts.bios {
-        Some(p) => Some(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?),
+        Some(p) => Some(rom::load_bios(p).map_err(|e| format!("{}: {e}", p.display()))?),
         None => None,
     };
     let cheat_file = opts

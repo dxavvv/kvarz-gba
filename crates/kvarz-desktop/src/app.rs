@@ -9,12 +9,13 @@ use eframe::egui::{
     self, Align2, Color32, ColorImage, Key, RichText, TextureHandle, TextureOptions, Vec2,
 };
 use gba_core::cheats;
-use gba_core::gba::{RomInfo, key};
+use gba_core::gba::RomInfo;
 use gba_core::ppu::{HEIGHT, WIDTH};
 
 use crate::config::Config;
 use crate::debug;
 use crate::emu::{self, Cmd, EmuHandle, Event, Machine};
+use crate::keymap::{self, Action};
 use crate::script::Step;
 use crate::theme::{self, ACCENT, ACCENT_DIM, CARD, CARD_HOVER, ERROR, MUTED, VIOLET, WARN};
 use crate::widgets::{self, Icon};
@@ -103,6 +104,8 @@ pub struct App {
     turbo_latch: bool,
     /// Tab trzymany – śledzony z surowych zdarzeń, bo egui zjada Tab na nawigację fokusa.
     tab_held: bool,
+    /// Akcja, której klawisz właśnie przypisujemy (czekamy na naciśnięcie).
+    rebinding: Option<Action>,
     ui_frames: u32,
     ui_shot: Option<(PathBuf, u32)>,
     shot_requested: bool,
@@ -154,6 +157,7 @@ impl App {
             error: None,
             turbo_latch: false,
             tab_held: false,
+            rebinding: None,
             ui_frames: 0,
             ui_shot: launch.ui_shot,
             shot_requested: false,
@@ -204,6 +208,24 @@ impl App {
 
     // ---- ładowanie gier -----------------------------------------------------------------
 
+    /// Wybór pliku BIOS-u: sprawdzamy rozmiar od razu i zapisujemy w ustawieniach.
+    fn pick_bios(&mut self) {
+        let Some(p) = rfd::FileDialog::new()
+            .set_title("GBA BIOS file (16 KiB)")
+            .pick_file()
+        else {
+            return;
+        };
+        match rom::load_bios(&p) {
+            Ok(_) => {
+                self.cfg.bios = Some(p);
+                self.cfg.save();
+                self.toast("BIOS set – it takes effect the next time you open a game");
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
     fn open_rom(&mut self, ctx: &egui::Context, path: &Path) {
         let rom = match rom::load(path) {
             Ok(r) => r,
@@ -216,12 +238,10 @@ impl App {
             }
         };
         let bios = match &self.cfg.bios {
-            Some(p) => match std::fs::read(p) {
+            Some(p) => match rom::load_bios(p) {
                 Ok(b) => Some(b),
                 Err(e) => {
-                    self.toast(format!(
-                        "Can't load the BIOS ({e}) – using the built-in one"
-                    ));
+                    self.toast(format!("{e} Using the built-in BIOS instead."));
                     None
                 }
             },
@@ -378,14 +398,12 @@ impl App {
             return;
         }
         // Stan Tab liczymy sami ze zdarzeń surowych (egui nie pokazuje go jako wciśniętego).
+        let turbo_key = self.cfg.keymap.get(Action::TurboHold);
         let mut tab = self.tab_held;
         ctx.input(|i| {
             for e in &i.raw.events {
-                if let egui::Event::Key {
-                    key: Key::Tab,
-                    pressed,
-                    ..
-                } = e
+                if let egui::Event::Key { key, pressed, .. } = e
+                    && *key == turbo_key
                 {
                     tab = *pressed;
                 }
@@ -395,35 +413,47 @@ impl App {
             }
         });
         self.tab_held = tab;
-        const MAP: [(Key, u16); 10] = [
-            (Key::X, key::A),
-            (Key::Z, key::B),
-            (Key::Backspace, key::SELECT),
-            (Key::Enter, key::START),
-            (Key::ArrowRight, key::RIGHT),
-            (Key::ArrowLeft, key::LEFT),
-            (Key::ArrowUp, key::UP),
-            (Key::ArrowDown, key::DOWN),
-            (Key::S, key::R),
-            (Key::A, key::L),
-        ];
-        const HOTKEYS: [Key; 26] = [
-            Key::P,
-            Key::N,
-            Key::F2,
-            Key::F5,
-            Key::F9,
-            Key::F11,
-            Key::F12,
-            Key::M,
-            Key::C,
-            Key::B,
-            Key::F3,
-            Key::Space,
-            Key::O,
-            Key::F1,
-            Key::F7,
-            Key::F8,
+        // Podczas przypisywania klawisza (Ustawienia → Controls) gra i skróty są wyciszone:
+        // pierwszy wciśnięty klawisz trafia do przypisania, Esc anuluje.
+        if let Some(action) = self.rebinding {
+            let pressed = ctx.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key {
+                        key,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    } => Some(*key),
+                    _ => None,
+                })
+            });
+            if let Some(k) = pressed {
+                if k == Key::Escape {
+                    self.rebinding = None;
+                } else if let other = self.cfg.keymap.action_for(k)
+                    && self.cfg.keymap.set(action, k)
+                {
+                    self.rebinding = None;
+                    if let Some(o) = other
+                        && o != action
+                    {
+                        self.toast(format!(
+                            "{} swapped with {}",
+                            keymap::key_name(k),
+                            o.label()
+                        ));
+                    }
+                } else {
+                    self.toast("That key is reserved (slots 1–9, Esc, Ctrl+O)");
+                }
+            }
+            if let Some(e) = &self.emu {
+                e.shared.keys.store(0, Relaxed);
+            }
+            return;
+        }
+        let km = self.cfg.keymap.clone();
+        const FIXED: [Key; 10] = [
             Key::Escape,
             Key::Num1,
             Key::Num2,
@@ -435,17 +465,24 @@ impl App {
             Key::Num8,
             Key::Num9,
         ];
-        let (mask, pressed, turbo_held, rewind_held, ctrl) = ctx.input(|i| {
-            let mask = MAP
+        let (mask, pressed, fixed, turbo_held, rewind_held, ctrl) = ctx.input(|i| {
+            let mask = Action::ALL[..Action::CONSOLE_BUTTONS]
                 .iter()
-                .filter(|(k, _)| i.key_down(*k))
-                .fold(0, |acc, (_, b)| acc | b);
-            let pressed: Vec<Key> = HOTKEYS.into_iter().filter(|k| i.key_pressed(*k)).collect();
+                .filter(|a| i.key_down(km.get(**a)))
+                .filter_map(|a| a.console_bit())
+                .fold(0, |acc, b| acc | b);
+            let pressed: Vec<Action> = Action::ALL[Action::CONSOLE_BUTTONS..]
+                .iter()
+                .copied()
+                .filter(|a| i.key_pressed(km.get(*a)))
+                .collect();
+            let fixed: Vec<Key> = FIXED.into_iter().filter(|k| i.key_pressed(*k)).collect();
             (
                 mask,
                 pressed,
-                i.key_down(Key::Tab) || i.modifiers.shift,
-                i.key_down(Key::R),
+                fixed,
+                i.key_down(km.get(Action::TurboHold)) || i.modifiers.shift,
+                i.key_down(km.get(Action::Rewind)),
                 i.modifiers.command,
             )
         });
@@ -459,31 +496,40 @@ impl App {
             e.shared.speed.store(speed, Relaxed);
             e.shared.rewinding.store(rewind_held && !ctrl, Relaxed);
         }
-        for k in pressed {
-            match k {
-                Key::O if ctrl => self.pick_rom(ctx),
-                Key::P => self.toggle_pause(),
-                Key::N => self.send(Cmd::StepFrame),
-                Key::F2 => self.send(Cmd::Reset),
-                Key::F5 => self.send(Cmd::SaveState(self.slot)),
-                Key::F9 => self.send(Cmd::LoadState(self.slot)),
-                Key::F11 => self.set_fullscreen(ctx, !self.fullscreen),
-                Key::F12 => self.send(Cmd::Screenshot(screenshot_dir())),
-                Key::F8 => self.toggle_recording(),
-                Key::F7 => self.toggle_mic(),
-                Key::M => self.set_muted(!self.cfg.muted),
-                Key::C => self.set_color(!self.cfg.color_correction),
-                Key::B => self.set_blend(!self.cfg.frame_blend),
-                Key::F3 => self.toggle_cheats(),
-                Key::F1 => self.cfg.show_side_panel = !self.cfg.show_side_panel,
-                Key::Space => {
-                    self.turbo_latch = !self.turbo_latch;
-                    self.toast(if self.turbo_latch {
-                        "Turbo on"
-                    } else {
-                        "Turbo off"
-                    });
+        if ctx.input(|i| i.key_pressed(Key::O)) && ctrl {
+            self.pick_rom(ctx);
+        }
+        if !ctrl {
+            for action in pressed {
+                match action {
+                    Action::Pause => self.toggle_pause(),
+                    Action::FrameAdvance => self.send(Cmd::StepFrame),
+                    Action::Reset => self.send(Cmd::Reset),
+                    Action::SaveState => self.send(Cmd::SaveState(self.slot)),
+                    Action::LoadState => self.send(Cmd::LoadState(self.slot)),
+                    Action::Fullscreen => self.set_fullscreen(ctx, !self.fullscreen),
+                    Action::Screenshot => self.send(Cmd::Screenshot(screenshot_dir())),
+                    Action::Record => self.toggle_recording(),
+                    Action::Mic => self.toggle_mic(),
+                    Action::Mute => self.set_muted(!self.cfg.muted),
+                    Action::ColorCorrection => self.set_color(!self.cfg.color_correction),
+                    Action::FrameBlend => self.set_blend(!self.cfg.frame_blend),
+                    Action::Cheats => self.toggle_cheats(),
+                    Action::SidePanel => self.cfg.show_side_panel = !self.cfg.show_side_panel,
+                    Action::TurboToggle => {
+                        self.turbo_latch = !self.turbo_latch;
+                        self.toast(if self.turbo_latch {
+                            "Turbo on"
+                        } else {
+                            "Turbo off"
+                        });
+                    }
+                    _ => {}
                 }
+            }
+        }
+        for k in fixed {
+            match k {
                 Key::Escape if self.fullscreen => self.set_fullscreen(ctx, false),
                 Key::Num1 => self.slot = 1,
                 Key::Num2 => self.slot = 2,
@@ -603,6 +649,7 @@ impl App {
     }
 
     fn menu_bar(&mut self, ui: &mut egui::Ui) {
+        let km = self.cfg.keymap.clone();
         let ctx = ui.ctx().clone();
         let playing = self.emu.is_some();
         egui::MenuBar::new().ui(ui, |ui| {
@@ -617,6 +664,10 @@ impl App {
                 {
                     ui.close();
                     self.pick_rom(&ctx);
+                }
+                if ui.button("Choose BIOS file…").clicked() {
+                    ui.close();
+                    self.pick_bios();
                 }
                 ui.add_enabled_ui(!self.cfg.recent.is_empty(), |ui| {
                     ui.menu_button("Recent games", |ui| {
@@ -651,7 +702,7 @@ impl App {
                 if ui
                     .add_enabled(
                         playing,
-                        egui::Button::new("Screenshot").shortcut_text("F12"),
+                        egui::Button::new("Screenshot").shortcut_text(km.name(Action::Screenshot)),
                     )
                     .clicked()
                 {
@@ -679,7 +730,7 @@ impl App {
                     .add_enabled(
                         playing,
                         egui::Button::new(if paused { "Resume" } else { "Pause" })
-                            .shortcut_text("P"),
+                            .shortcut_text(km.name(Action::Pause)),
                     )
                     .clicked()
                 {
@@ -689,14 +740,14 @@ impl App {
                 if ui
                     .add_enabled(
                         playing && paused,
-                        egui::Button::new("Frame advance").shortcut_text("N"),
+                        egui::Button::new("Frame advance").shortcut_text(km.name(Action::FrameAdvance)),
                     )
                     .clicked()
                 {
                     self.send(Cmd::StepFrame);
                 }
                 if ui
-                    .add_enabled(playing, egui::Button::new("Reset").shortcut_text("F2"))
+                    .add_enabled(playing, egui::Button::new("Reset").shortcut_text(km.name(Action::Reset)))
                     .clicked()
                 {
                     self.send(Cmd::Reset);
@@ -713,7 +764,7 @@ impl App {
                     "Record gameplay (AVI)"
                 };
                 if ui
-                    .add_enabled(playing, egui::Button::new(rec_label).shortcut_text("F8"))
+                    .add_enabled(playing, egui::Button::new(rec_label).shortcut_text(km.name(Action::Record)))
                     .clicked()
                 {
                     self.toggle_recording();
@@ -729,7 +780,7 @@ impl App {
                     "Enable microphone (for recording)"
                 };
                 if ui
-                    .add_enabled(playing, egui::Button::new(mic_label).shortcut_text("F7"))
+                    .add_enabled(playing, egui::Button::new(mic_label).shortcut_text(km.name(Action::Mic)))
                     .clicked()
                 {
                     self.toggle_mic();
@@ -744,7 +795,7 @@ impl App {
                 if ui
                     .add_enabled(
                         playing,
-                        egui::Button::new(turbo_label).shortcut_text("Space / Tab / Shift"),
+                        egui::Button::new(turbo_label).shortcut_text(format!("{} / {} / Shift", km.name(Action::TurboToggle), km.name(Action::TurboHold))),
                     )
                     .clicked()
                 {
@@ -792,7 +843,7 @@ impl App {
                 if ui
                     .add_enabled(
                         playing && self.cheat_count > 0,
-                        egui::Button::new(label).shortcut_text("F3"),
+                        egui::Button::new(label).shortcut_text(km.name(Action::Cheats)),
                     )
                     .clicked()
                 {
@@ -800,9 +851,9 @@ impl App {
                 }
             });
             ui.menu_button("View", |ui| {
-                ui.checkbox(&mut self.cfg.show_side_panel, "Side panel  (F1)");
+                ui.checkbox(&mut self.cfg.show_side_panel, format!("Side panel  ({})", km.name(Action::SidePanel)));
                 let mut fs = self.fullscreen;
-                if ui.checkbox(&mut fs, "Fullscreen  (F11)").changed() {
+                if ui.checkbox(&mut fs, format!("Fullscreen  ({})", km.name(Action::Fullscreen))).changed() {
                     self.set_fullscreen(&ctx, fs);
                 }
                 ui.separator();
@@ -843,7 +894,7 @@ impl App {
             });
             ui.menu_button("Sound", |ui| {
                 let mut muted = self.cfg.muted;
-                if ui.checkbox(&mut muted, "Mute  (M)").changed() {
+                if ui.checkbox(&mut muted, format!("Mute  ({})", km.name(Action::Mute))).changed() {
                     self.set_muted(muted);
                 }
                 let mut v = self.cfg.volume;
@@ -884,6 +935,7 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut egui::Ui) {
+        let km = self.cfg.keymap.clone();
         let ctx = ui.ctx().clone();
         let Some(shared) = self.emu.as_ref().map(|e| e.shared.clone()) else {
             self.fps_hist.clear();
@@ -962,8 +1014,15 @@ impl App {
                     self.set_fullscreen(&ctx, true);
                 }
                 let panel = self.cfg.show_side_panel;
-                if widgets::icon_button(ui, 26.0, Icon::Panel, panel, None, "Side panel (F1)")
-                    .clicked()
+                if widgets::icon_button(
+                    ui,
+                    26.0,
+                    Icon::Panel,
+                    panel,
+                    None,
+                    format!("Side panel ({})", km.name(Action::SidePanel)),
+                )
+                .clicked()
                 {
                     self.cfg.show_side_panel = !panel;
                 }
@@ -979,7 +1038,7 @@ impl App {
                     if muted { Icon::Mute } else { Icon::Speaker },
                     muted,
                     Some(WARN),
-                    "Mute (M)",
+                    format!("Mute ({})", km.name(Action::Mute)),
                 )
                 .clicked()
                 {
@@ -987,9 +1046,12 @@ impl App {
                 }
                 let mic_on = shared.mic_on.load(Relaxed);
                 let mic_tip = if mic_on {
-                    "Microphone on – click to mute (F7)"
+                    format!("Microphone on – click to mute ({})", km.name(Action::Mic))
                 } else {
-                    "Microphone muted – click to add your voice to recordings (F7)"
+                    format!(
+                        "Microphone muted – click to add your voice to recordings ({})",
+                        km.name(Action::Mic)
+                    )
                 };
                 if widgets::icon_button(
                     ui,
@@ -1023,9 +1085,17 @@ impl App {
     }
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
+        let km = self.cfg.keymap.clone();
         let ctx = ui.ctx().clone();
+        // Cienka linia oddziela panel od obrazu gry.
+        let edge = ui.max_rect().left() - 20.0;
+        ui.painter().vline(
+            edge,
+            ui.ctx().content_rect().y_range(),
+            egui::Stroke::new(1.0, theme::LINE),
+        );
         egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
             section(ui, "GAME", |ui| {
                 let Some(info) = &self.info else {
                     ui.label(RichText::new("Loading…").color(MUTED));
@@ -1104,19 +1174,23 @@ impl App {
                         (Icon::Pause, "Pause")
                     };
                     if widgets::tile_button(ui, third, icon, label, paused, true)
-                        .on_hover_text("P")
+                        .on_hover_text(km.name(Action::Pause))
                         .clicked()
                     {
                         self.toggle_pause();
                     }
                     if widgets::tile_button(ui, third, Icon::Reset, "Reset", false, true)
-                        .on_hover_text("F2")
+                        .on_hover_text(km.name(Action::Reset))
                         .clicked()
                     {
                         self.send(Cmd::Reset);
                     }
                     if widgets::tile_button(ui, third, Icon::Fast, "Turbo", self.turbo_latch, true)
-                        .on_hover_text("Space / Tab")
+                        .on_hover_text(format!(
+                            "{} / {}",
+                            km.name(Action::TurboToggle),
+                            km.name(Action::TurboHold)
+                        ))
                         .clicked()
                     {
                         self.turbo_latch = !self.turbo_latch;
@@ -1124,13 +1198,16 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     if widgets::tile_button(ui, half, Icon::Camera, "Screenshot", false, true)
-                        .on_hover_text("F12")
+                        .on_hover_text(km.name(Action::Screenshot))
                         .clicked()
                     {
                         self.send(Cmd::Screenshot(screenshot_dir()));
                     }
                     if widgets::tile_button(ui, half, Icon::Fullscreen, "Fullscreen", false, true)
-                        .on_hover_text("F11 or double-click the picture")
+                        .on_hover_text(format!(
+                            "{} or double-click the picture",
+                            km.name(Action::Fullscreen)
+                        ))
                         .clicked()
                     {
                         self.set_fullscreen(&ctx, true);
@@ -1147,9 +1224,12 @@ impl App {
                         (Icon::Record, "Record".to_owned())
                     };
                     let tip = if recording {
-                        "Stop recording (F8)"
+                        format!("Stop recording ({})", km.name(Action::Record))
                     } else {
-                        "Record gameplay to a video file (F8)"
+                        format!(
+                            "Record gameplay to a video file ({})",
+                            km.name(Action::Record)
+                        )
                     };
                     if widgets::tile_button_with(
                         ui,
@@ -1171,9 +1251,9 @@ impl App {
                         (Icon::MicOff, "Microphone")
                     };
                     let tip = if mic_on {
-                        "Mute microphone (F7)"
+                        format!("Mute microphone ({})", km.name(Action::Mic))
                     } else {
-                        "Add your voice to recordings (F7)"
+                        format!("Add your voice to recordings ({})", km.name(Action::Mic))
                     };
                     if widgets::tile_button_with(
                         ui,
@@ -1224,8 +1304,29 @@ impl App {
     }
 
     fn slots_ui(&mut self, ui: &mut egui::Ui) {
-        let thumb = Vec2::new(emu::THUMB_W as f32 * 0.62, emu::THUMB_H as f32 * 0.62);
+        let km = self.cfg.keymap.clone();
+        // Trzy kolumny wypełniają całą szerokość karty.
+        let cell_w = ((ui.available_width() - 16.0) / 3.0).floor();
+        let thumb = Vec2::new(cell_w, cell_w * emu::THUMB_H as f32 / emu::THUMB_W as f32);
         let mut load_now = None;
+        ui.horizontal(|ui| {
+            if widgets::primary_button(ui, &format!("Save  {}", km.name(Action::SaveState)))
+                .clicked()
+            {
+                self.send(Cmd::SaveState(self.slot));
+            }
+            let has = self.slots[self.slot as usize - 1].modified.is_some();
+            if ui
+                .add_enabled(
+                    has,
+                    egui::Button::new(format!("Load  {}", km.name(Action::LoadState))),
+                )
+                .clicked()
+            {
+                self.send(Cmd::LoadState(self.slot));
+            }
+        });
+        ui.add_space(4.0);
         egui::Grid::new("slots").spacing([8.0, 8.0]).show(ui, |ui| {
             for n in 1..=SLOTS {
                 let selected = self.slot == n;
@@ -1283,15 +1384,6 @@ impl App {
         if let Some(n) = load_now {
             self.send(Cmd::LoadState(n));
         }
-        ui.horizontal(|ui| {
-            if widgets::primary_button(ui, "Save  F5").clicked() {
-                self.send(Cmd::SaveState(self.slot));
-            }
-            let has = self.slots[self.slot as usize - 1].modified.is_some();
-            if ui.add_enabled(has, egui::Button::new("Load  F9")).clicked() {
-                self.send(Cmd::LoadState(self.slot));
-            }
-        });
     }
 
     fn game_view(&mut self, ui: &mut egui::Ui) {
@@ -1311,7 +1403,7 @@ impl App {
                 .image(a.id(), rect, FULL_UV, Color32::from_gray(96));
         }
         let (w, h) = (WIDTH as f32, HEIGHT as f32);
-        let margin = if self.fullscreen { 0.0 } else { 14.0 };
+        let margin = if self.fullscreen { 0.0 } else { 24.0 };
         let avail = rect.shrink(margin).size();
         let mut scale = (avail.x / w).min(avail.y / h).max(0.1);
         if self.cfg.integer_scale && scale >= 1.0 {
@@ -1434,6 +1526,7 @@ impl App {
 
     /// Pływający pasek sterowania w pełnym ekranie – widoczny tylko po ruchu myszy.
     fn fullscreen_hud(&mut self, ctx: &egui::Context) {
+        let km = self.cfg.keymap.clone();
         if self.last_move.elapsed() >= HUD_TIME {
             ctx.output_mut(|o| o.cursor_icon = egui::CursorIcon::None);
             return;
@@ -1460,14 +1553,21 @@ impl App {
                                 if paused { Icon::Play } else { Icon::Pause },
                                 paused,
                                 None,
-                                "Pause (P)",
+                                format!("Pause ({})", km.name(Action::Pause)),
                             )
                             .clicked()
                             {
                                 self.toggle_pause();
                             }
-                            if widgets::icon_button(ui, b, Icon::Reset, false, None, "Reset (F2)")
-                                .clicked()
+                            if widgets::icon_button(
+                                ui,
+                                b,
+                                Icon::Reset,
+                                false,
+                                None,
+                                format!("Reset ({})", km.name(Action::Reset)),
+                            )
+                            .clicked()
                             {
                                 self.send(Cmd::Reset);
                             }
@@ -1477,7 +1577,7 @@ impl App {
                                 Icon::Fast,
                                 self.turbo_latch,
                                 None,
-                                "Turbo (Space)",
+                                format!("Turbo ({})", km.name(Action::TurboToggle)),
                             )
                             .clicked()
                             {
@@ -1490,7 +1590,7 @@ impl App {
                                 Icon::Camera,
                                 false,
                                 None,
-                                "Screenshot (F12)",
+                                format!("Screenshot ({})", km.name(Action::Screenshot)),
                             )
                             .clicked()
                             {
@@ -1504,9 +1604,9 @@ impl App {
                                 recording,
                                 Some(widgets::REC_RED),
                                 if recording {
-                                    "Stop recording (F8)"
+                                    format!("Stop recording ({})", km.name(Action::Record))
                                 } else {
-                                    "Record (F8)"
+                                    format!("Record ({})", km.name(Action::Record))
                                 },
                             )
                             .clicked()
@@ -1530,9 +1630,9 @@ impl App {
                                 mic_on,
                                 Some(widgets::REC_RED),
                                 if mic_on {
-                                    "Mute microphone (F7)"
+                                    format!("Mute microphone ({})", km.name(Action::Mic))
                                 } else {
-                                    "Unmute microphone (F7)"
+                                    format!("Unmute microphone ({})", km.name(Action::Mic))
                                 },
                             )
                             .clicked()
@@ -1547,7 +1647,7 @@ impl App {
                                 if muted { Icon::Mute } else { Icon::Speaker },
                                 muted,
                                 Some(WARN),
-                                "Mute (M)",
+                                format!("Mute ({})", km.name(Action::Mute)),
                             )
                             .clicked()
                             {
@@ -1783,17 +1883,28 @@ impl App {
                     ui.add_space(28.0);
                     ui.horizontal_wrapped(|ui| {
                         // Podpowiedzi klawiszy w „chipach”, wyśrodkowane przez stały odstęp.
+                        let km = &self.cfg.keymap;
                         let hints = [
-                            ("X / Z", "A / B"),
-                            ("Enter", "Start"),
-                            ("Space", "turbo"),
-                            ("F5 / F9", "save / load"),
-                            ("R", "rewind"),
+                            (
+                                format!("{} / {}", km.name(Action::A), km.name(Action::B)),
+                                "A / B",
+                            ),
+                            (km.name(Action::Start), "Start"),
+                            (km.name(Action::TurboToggle), "turbo"),
+                            (
+                                format!(
+                                    "{} / {}",
+                                    km.name(Action::SaveState),
+                                    km.name(Action::LoadState)
+                                ),
+                                "save / load",
+                            ),
+                            (km.name(Action::Rewind), "rewind"),
                         ];
                         let total: f32 = 790.0;
                         ui.add_space(((ui.available_width() - total) / 2.0).max(0.0));
                         for (k, v) in hints {
-                            widgets::keycap(ui, k);
+                            widgets::keycap(ui, &k);
                             ui.label(RichText::new(v).small().color(MUTED));
                             ui.add_space(6.0);
                         }
@@ -1868,7 +1979,7 @@ impl App {
             .resizable(false)
             .scroll([false, true])
             .max_height(win_max)
-            .show(ctx, help_ui);
+            .show(ctx, |ui| self.controls_ui(ui));
         self.win.help = help;
 
         let mut about = self.win.about;
@@ -1960,6 +2071,83 @@ impl App {
                 e.shared.layers.store(self.layers, Relaxed);
             }
         }
+    }
+
+    /// Okno „Controls”: lista klawiszy z możliwością zmiany (klik → naciśnij nowy klawisz).
+    fn controls_ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_min_width(380.0);
+        ui.label(
+            RichText::new("Click a key to change it, then press the new key (Esc cancels).")
+                .small()
+                .color(MUTED),
+        );
+        ui.add_space(8.0);
+        for (title, range) in [
+            ("CONSOLE BUTTONS", 0..Action::CONSOLE_BUTTONS),
+            (
+                "EMULATOR SHORTCUTS",
+                Action::CONSOLE_BUTTONS..Action::ALL.len(),
+            ),
+        ] {
+            widgets::caption(ui, title);
+            ui.add_space(2.0);
+            egui::Grid::new(title).spacing([18.0, 6.0]).show(ui, |ui| {
+                for action in &Action::ALL[range] {
+                    let waiting = self.rebinding == Some(*action);
+                    let text = if waiting {
+                        "Press a key…".to_owned()
+                    } else {
+                        self.cfg.keymap.name(*action)
+                    };
+                    if widgets::key_button(ui, &text, waiting).clicked() {
+                        self.rebinding = if waiting { None } else { Some(*action) };
+                    }
+                    ui.label(RichText::new(action.label()).color(theme::TEXT));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(10.0);
+        }
+        widgets::caption(ui, "FIXED");
+        ui.add_space(2.0);
+        egui::Grid::new("fixed_keys")
+            .spacing([18.0, 6.0])
+            .show(ui, |ui| {
+                for (k, v) in [
+                    ("1–9", "choose save-state slot"),
+                    ("Esc", "leave fullscreen"),
+                    ("Ctrl+O", "open ROM"),
+                    ("Shift", "turbo (hold), in addition to the key above"),
+                ] {
+                    widgets::keycap(ui, k);
+                    ui.label(RichText::new(v).color(theme::TEXT));
+                    ui.end_row();
+                }
+            });
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    !self.cfg.keymap.is_default(),
+                    egui::Button::new("Reset to defaults"),
+                )
+                .clicked()
+            {
+                self.cfg.keymap = Default::default();
+                self.rebinding = None;
+                self.cfg.save();
+            }
+            if widgets::primary_button(ui, "Save keys").clicked() {
+                self.cfg.save();
+                self.toast("Keys saved");
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Gamepads work automatically (Nintendo layout: East = A, South = B).")
+                .small()
+                .color(MUTED),
+        );
     }
 
     fn settings_ui(&mut self, ui: &mut egui::Ui) {
@@ -2083,25 +2271,21 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.label("BIOS");
+                    ui.label("BIOS file (optional)");
                     let text = self
                         .cfg
                         .bios
                         .as_ref()
                         .map(|p| clip(&p.display().to_string(), 30))
-                        .unwrap_or_else(|| "built-in (HLE)".into());
+                        .unwrap_or_else(|| "none – the built-in replacement is used".into());
                     ui.label(RichText::new(text).small().color(MUTED));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.cfg.bios.is_some() && ui.button("Remove").clicked() {
                         self.cfg.bios = None;
                     }
-                    if ui.button("Choose…").clicked()
-                        && let Some(p) = rfd::FileDialog::new()
-                            .set_title("GBA BIOS file")
-                            .pick_file()
-                    {
-                        self.cfg.bios = Some(p);
+                    if ui.button("Choose…").clicked() {
+                        self.pick_bios();
                     }
                 });
             });
@@ -2112,6 +2296,25 @@ impl App {
                 Some("with a real BIOS; a BIOS change applies when the game is reopened"),
                 &mut self.cfg.skip_intro,
             );
+        });
+        ui.add_space(10.0);
+        widgets::caption(ui, "KEYBOARD");
+        widgets::card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label("Key bindings");
+                    ui.label(
+                        RichText::new("remap the console buttons and shortcuts")
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Customize…").clicked() {
+                        self.win.help = true;
+                    }
+                });
+            });
         });
         ui.add_space(10.0);
         if widgets::primary_button(ui, "Save settings").clicked() {
@@ -2199,7 +2402,17 @@ impl eframe::App for App {
                 .show(ui, |ui| self.status_bar(ui));
             if self.emu.is_some() && self.cfg.show_side_panel {
                 egui::Panel::right("side")
-                    .exact_size(272.0)
+                    .exact_size(332.0)
+                    .frame(
+                        egui::Frame::new()
+                            .fill(theme::PANEL)
+                            .inner_margin(egui::Margin {
+                                left: 20,
+                                right: 20,
+                                top: 16,
+                                bottom: 12,
+                            }),
+                    )
                     .show(ui, |ui| self.side_panel(ui));
             }
         }
@@ -2240,47 +2453,9 @@ impl eframe::App for App {
 
 fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     widgets::caption(ui, title);
+    ui.add_space(2.0);
     widgets::card(ui, add);
-    ui.add_space(6.0);
-}
-
-fn help_ui(ui: &mut egui::Ui) {
-    let rows: [(&str, &str); 20] = [
-        ("Arrows", "D-pad"),
-        ("X / Z", "A / B"),
-        ("A / S", "L / R"),
-        ("Enter / Backspace", "Start / Select"),
-        ("P / N", "pause / frame advance"),
-        ("Space", "turbo (toggle)"),
-        ("Tab / Shift", "turbo (hold)"),
-        ("R", "rewind (hold)"),
-        ("F2", "reset"),
-        ("F5 / F9", "save / load state"),
-        ("1–9", "choose slot"),
-        ("F12", "screenshot"),
-        ("F8", "video recording (AVI)"),
-        ("F7", "microphone in recordings"),
-        ("F11", "fullscreen (or double-click; Esc leaves)"),
-        ("F1", "side panel"),
-        ("C / B", "LCD colour correction / frame blending"),
-        ("M", "mute"),
-        ("F3", "cheat codes"),
-        ("Ctrl+O", "open ROM"),
-    ];
-    ui.spacing_mut().interact_size.y = 20.0;
-    egui::Grid::new("help").spacing([20.0, 5.0]).show(ui, |ui| {
-        for (k, v) in rows {
-            widgets::keycap(ui, k);
-            ui.label(RichText::new(v).color(theme::TEXT));
-            ui.end_row();
-        }
-    });
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new("Gamepads work automatically (Nintendo layout: East = A, South = B).")
-            .small()
-            .color(MUTED),
-    );
+    ui.add_space(14.0);
 }
 
 /// Współczynnik tekstury dla ostrego skalowania przy skali ekranowej `s` (nie-pomniejszanie):

@@ -55,10 +55,31 @@ fn from_zip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// Rozmiar prawdziwego BIOS-u GBA.
+pub const BIOS_SIZE: usize = 0x4000;
+
+/// Czyta plik BIOS-u i sprawdza rozmiar (zły plik zawiesiłby emulator, więc odrzucamy go z komunikatem).
+pub fn load_bios(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Can't read the BIOS file: {e}"))?;
+    check_bios(&bytes)?;
+    Ok(bytes)
+}
+
+fn check_bios(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() == BIOS_SIZE {
+        Ok(())
+    } else {
+        Err(format!(
+            "A GBA BIOS is exactly 16 KiB ({BIOS_SIZE} bytes), but this file is {} bytes.",
+            bytes.len()
+        ))
+    }
+}
+
 fn other_console_message(ext: &str) -> String {
     let console = match ext {
-        "gb" => "Game Boya",
-        "gbc" => "Game Boya Color",
+        "gb" => "Game Boy",
+        "gbc" => "Game Boy Color",
         "nes" => "NES",
         _ => "SNES",
     };
@@ -100,8 +121,16 @@ mod tests {
     fn game_boy_rom_gets_a_clear_message() {
         let mut rom = vec![0u8; 0x200];
         rom[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
-        assert!(validate(&rom, "gb").unwrap_err().contains("Game Boya"));
-        assert!(validate(&rom, "").unwrap_err().contains("Game Boya"));
+        assert!(validate(&rom, "gb").unwrap_err().contains("Game Boy ROM"));
+        assert!(validate(&rom, "").unwrap_err().contains("Game Boy ROM"));
+    }
+
+    #[test]
+    fn only_a_16_kib_file_is_accepted_as_bios() {
+        assert!(check_bios(&vec![0; BIOS_SIZE]).is_ok());
+        let err = check_bios(&[0; 100]).unwrap_err();
+        assert!(err.contains("16 KiB") && err.contains("100 bytes"));
+        assert!(check_bios(&vec![0; BIOS_SIZE + 1]).is_err());
     }
 
     #[test]

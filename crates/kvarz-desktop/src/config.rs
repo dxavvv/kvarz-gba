@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use crate::keymap::Keymap;
+
 /// Maksymalna długość listy ostatnio otwieranych gier.
 pub const RECENT_MAX: usize = 8;
 
@@ -27,6 +29,8 @@ pub struct Config {
     pub mic_gain: f32,
     pub bios: Option<PathBuf>,
     pub skip_intro: bool,
+    /// Przypisanie klawiszy (przyciski GBA i skróty).
+    pub keymap: Keymap,
 }
 
 impl Default for Config {
@@ -46,6 +50,7 @@ impl Default for Config {
             mic_gain: 1.0,
             bios: None,
             skip_intro: true,
+            keymap: Keymap::default(),
         }
     }
 }
@@ -105,7 +110,9 @@ impl Config {
                 "volume" => c.volume = value.parse().unwrap_or(1.0f32).clamp(0.0, 1.5),
                 "turbo_speed" => c.turbo_speed = value.parse().unwrap_or(4u32).min(16),
                 "bios" if !value.is_empty() => c.bios = Some(PathBuf::from(value)),
-                _ => {}
+                _ => {
+                    c.keymap.parse_line(key, value);
+                }
             }
         }
         c.recent.truncate(RECENT_MAX);
@@ -142,6 +149,7 @@ impl Config {
         if let Some(bios) = &self.bios {
             out += &format!("bios={}\n", bios.display());
         }
+        out += &self.keymap.to_lines();
         out
     }
 
@@ -173,6 +181,18 @@ mod tests {
         c.remember(std::path::Path::new("b.gba"));
         c.bios = Some("bios.bin".into());
         assert_eq!(Config::parse(&c.to_text()), c);
+    }
+
+    #[test]
+    fn key_bindings_are_saved_and_restored() {
+        use crate::keymap::Action;
+        use eframe::egui::Key;
+        let mut c = Config::default();
+        assert!(!c.to_text().contains("key_"), "defaults are not written");
+        c.keymap.set(Action::Start, Key::Q);
+        let back = Config::parse(&c.to_text());
+        assert_eq!(back.keymap.get(Action::Start), Key::Q);
+        assert_eq!(back.keymap, c.keymap);
     }
 
     #[test]
