@@ -10,16 +10,16 @@
 <meta property="og:image" content="assets/social-preview.png">
 <meta name="theme-color" content="#0e111a">
 <link rel="icon" type="image/svg+xml" href="favicon.svg">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header class="nav">
   <a class="brand" href="#top"><img src="assets/logo.svg" alt="" width="28" height="28"><span>Kvarz</span></a>
   <nav>
-    <a href="#features">Features</a>
-    <a href="#screens">Screenshots</a>
-    <a href="#accuracy">Accuracy</a>
-    <a href="#download">Download</a>
+    <a href="#features" data-i18n="nav_features">Features</a>
+    <a href="#screens" data-i18n="nav_screens">Screenshots</a>
+    <a href="#accuracy" data-i18n="nav_accuracy">Accuracy</a>
+    <a href="#download" data-i18n="nav_download">Download</a>
     <a class="gh" data-repo-link href="https://github.com/__REPO__">GitHub</a>
   </nav>
 </header>
@@ -27,88 +27,91 @@
 <main id="top">
   <section class="hero">
     <div class="glow" aria-hidden="true"></div>
-    <img class="hero-logo" src="assets/logo.svg" alt="Kvarz crystal logo" width="120" height="120">
+    <img class="hero-logo" src="assets/logo.svg" alt="Kvarz crystal logo" data-i18n-alt="hero_logo_alt" width="120" height="120">
     <h1>KVARZ</h1>
-    <p class="tagline">A clean, fast <strong>Game Boy Advance</strong> emulator written in 100&nbsp;% safe Rust.</p>
+    <p class="tagline" data-i18n="tagline">A clean, fast <strong>Game Boy Advance</strong> emulator written in 100&nbsp;% safe Rust.</p>
     <div class="cta">
-      <a class="btn primary" id="dl-win" href="https://github.com/__REPO__/releases/latest/download/kvarz-windows-x86_64.zip">Download for Windows</a>
-      <a class="btn" href="#download">Linux · macOS · build from source</a>
+      <a class="btn primary" id="dl-win" data-i18n="cta_win" href="https://github.com/__REPO__/releases/latest/download/kvarz-windows-x86_64.zip">Download for Windows</a>
+      <a class="btn" data-i18n="cta_other" href="#download">Linux · macOS · build from source</a>
     </div>
-    <p class="meta"><span id="version">Free &amp; open source</span> · GPL-3.0 · no ads, no tracking, no installer</p>
-    <img class="hero-shot zoomable" src="assets/game-tests.png" alt="Kvarz running a test ROM next to its side panel" width="1600" height="938">
-    <p class="note">Screenshots use freely licensed homebrew test ROMs. Kvarz does not include, and will never ship, commercial games or the console BIOS.</p>
+    <p class="meta"><span id="version" data-i18n="meta_free">Free &amp; open source</span><span data-i18n="meta_tail"> · GPL-3.0 · no ads, no tracking, no installer</span></p>
+    <img class="hero-shot zoomable" src="assets/game-tests.png" alt="Kvarz running a test ROM next to its side panel" data-i18n-alt="hero_shot_alt" width="1600" height="938">
+    <p class="note" data-i18n="hero_note">Screenshots use freely licensed homebrew test ROMs. Kvarz does not include, and will never ship, commercial games or the console BIOS.</p>
   </section>
 
   <section id="features" class="section">
-    <h2>Everything you need, nothing you don't</h2>
+    <h2 data-i18n="features_h2">Everything you need, nothing you don't</h2>
     <div class="grid">
-      <article class="card"><h3>Sharp, never blurry</h3><p>Pixels are scaled by whole multiples and only the fractional remainder is smoothed, so the picture stays crisp at any window size. Original 3:2 proportions always, with an optional blurred "ambient" fill instead of black bars.</p></article>
-      <article class="card"><h3>Record with your voice</h3><p>One click (or <kbd>F8</kbd>) records gameplay to a standard AVI — MJPEG video plus PCM audio, no ffmpeg required. The microphone is <em>muted by default</em>; click the mic button (<kbd>F7</kbd>) to mix your voice in, with a live level meter.</p></article>
-      <article class="card"><h3>Rewind &amp; turbo</h3><p>Hold <kbd>R</kbd> to rewind about 40 seconds. Turbo ×2…×16 or uncapped, with frame pacing driven by an exact clock so games run at 59.7&nbsp;FPS, not "about 60".</p></article>
-      <article class="card"><h3>Saves from other emulators</h3><p>Drop in battery saves from mGBA, VBA, No$GBA, DeSmuME, RetroArch or flashcarts — padded files, RTC trailers, containers and all. Save type is detected from the ROM, or guessed from file size for homebrew.</p></article>
-      <article class="card"><h3>Save states &amp; cheats</h3><p>Nine slots with thumbnails, CRC-checked so a wrong-game or corrupted state is rejected safely. GameShark / Action Replay raw codes are supported.</p></article>
-      <article class="card"><h3>Your keys, your way</h3><p>Every keyboard binding is remappable — console buttons and shortcuts alike. Pick a key, press the new one; clashes are swapped automatically. Gamepads work out of the box.</p></article>
-      <article class="card"><h3>No BIOS needed</h3><p>A built-in replacement BIOS runs games out of the box. Prefer the real thing? Point Kvarz at your own 16&nbsp;KiB dump in one click.</p></article>
-      <article class="card"><h3>Built to be read</h3><p>The emulation core has zero <code>unsafe</code> (enforced by the compiler), no platform dependencies, and every module is documented against the GBATEK reference (source comments are in Polish).</p></article>
+      <article class="card"><h3 data-i18n="f1_h">Sharp, never blurry</h3><p data-i18n="f1_p">Pixels are scaled by whole multiples and only the fractional remainder is smoothed, so the picture stays crisp at any window size. Original 3:2 proportions always, with an optional blurred "ambient" fill instead of black bars.</p></article>
+      <article class="card"><h3 data-i18n="f2_h">Record with your voice</h3><p data-i18n="f2_p">One click (or <kbd>F8</kbd>) records gameplay to a standard AVI — MJPEG video plus PCM audio, no ffmpeg required. The microphone is <em>muted by default</em>; click the mic button (<kbd>F7</kbd>) to mix your voice in, with a live level meter.</p></article>
+      <article class="card"><h3 data-i18n="f3_h">Rewind &amp; turbo</h3><p data-i18n="f3_p">Hold <kbd>R</kbd> to rewind about 40 seconds. Turbo ×2…×16 or uncapped, with frame pacing driven by an exact clock so games run at 59.7&nbsp;FPS, not "about 60".</p></article>
+      <article class="card"><h3 data-i18n="f4_h">Saves from other emulators</h3><p data-i18n="f4_p">Drop in battery saves from mGBA, VBA, No$GBA, DeSmuME, RetroArch or flashcarts — padded files, RTC trailers, containers and all. Save type is detected from the ROM, or guessed from file size for homebrew.</p></article>
+      <article class="card"><h3 data-i18n="f5_h">Save states &amp; cheats</h3><p data-i18n="f5_p">Nine slots with thumbnails, CRC-checked so a wrong-game or corrupted state is rejected safely. GameShark / Action Replay raw codes are supported.</p></article>
+      <article class="card"><h3 data-i18n="f6_h">Your keys, your way</h3><p data-i18n="f6_p">Every keyboard binding is remappable — console buttons and shortcuts alike. Pick a key, press the new one; clashes are swapped automatically. Gamepads work out of the box.</p></article>
+      <article class="card"><h3 data-i18n="f7_h">No BIOS needed</h3><p data-i18n="f7_p">A built-in replacement BIOS runs games out of the box. Prefer the real thing? Point Kvarz at your own 16&nbsp;KiB dump in one click.</p></article>
+      <article class="card"><h3 data-i18n="f8_h">Built to be read</h3><p data-i18n="f8_p">The emulation core has zero <code>unsafe</code> (enforced by the compiler), no platform dependencies, and every module is documented against the GBATEK reference (source comments are in Polish).</p></article>
     </div>
   </section>
 
   <section id="screens" class="section">
-    <h2>Screenshots</h2>
+    <h2 data-i18n="screens_h2">Screenshots</h2>
     <div class="shots">
-      <figure><img class="zoomable" loading="lazy" src="assets/ui-welcome.png" alt="Start screen with recent games"><figcaption>Start screen: drag a <code>.gba</code> or <code>.zip</code> onto the window.</figcaption></figure>
-      <figure><img class="zoomable" loading="lazy" src="assets/ui-mic.png" alt="Microphone enabled with level meter"><figcaption>Recording panel with the microphone armed.</figcaption></figure>
-      <figure><img class="zoomable" loading="lazy" src="assets/ui-settings.png" alt="Settings window"><figcaption>Settings: scaling, ambient fill, LCD colour correction.</figcaption></figure>
-      <figure><img class="zoomable" loading="lazy" src="assets/ui-debug.png" alt="CPU register and VRAM tile viewer"><figcaption>Built-in CPU registers and VRAM tile viewer.</figcaption></figure>
-      <figure><img class="zoomable" loading="lazy" src="assets/ui-fullscreen.png" alt="Fullscreen with floating control bar"><figcaption>Fullscreen with a floating bar that appears when you move the mouse.</figcaption></figure>
-      <figure><img class="zoomable" loading="lazy" src="assets/ui-help.png" alt="Keyboard shortcut help"><figcaption>Every shortcut, one keypress away.</figcaption></figure>
-      <figure><img class="zoomable" loading="lazy" src="assets/ui-tools.png" alt="Palette and layer inspector windows"><figcaption>Palette and layer inspectors for graphics debugging.</figcaption></figure>
+      <figure><img class="zoomable" loading="lazy" src="assets/ui-welcome.png" alt="Start screen with recent games" data-i18n-alt="s1_alt"><figcaption data-i18n="s1_cap">Start screen: drag a <code>.gba</code> or <code>.zip</code> onto the window.</figcaption></figure>
+      <figure><img class="zoomable" loading="lazy" src="assets/ui-mic.png" alt="Microphone enabled with level meter" data-i18n-alt="s2_alt"><figcaption data-i18n="s2_cap">Recording panel with the microphone armed.</figcaption></figure>
+      <figure><img class="zoomable" loading="lazy" src="assets/ui-settings.png" alt="Settings window" data-i18n-alt="s3_alt"><figcaption data-i18n="s3_cap">Settings: scaling, ambient fill, LCD colour correction.</figcaption></figure>
+      <figure><img class="zoomable" loading="lazy" src="assets/ui-debug.png" alt="CPU register and VRAM tile viewer" data-i18n-alt="s4_alt"><figcaption data-i18n="s4_cap">Built-in CPU registers and VRAM tile viewer.</figcaption></figure>
+      <figure><img class="zoomable" loading="lazy" src="assets/ui-fullscreen.png" alt="Fullscreen with floating control bar" data-i18n-alt="s5_alt"><figcaption data-i18n="s5_cap">Fullscreen with a floating bar that appears when you move the mouse.</figcaption></figure>
+      <figure><img class="zoomable" loading="lazy" src="assets/ui-help.png" alt="Keyboard shortcut help" data-i18n-alt="s6_alt"><figcaption data-i18n="s6_cap">Every shortcut, one keypress away.</figcaption></figure>
+      <figure><img class="zoomable" loading="lazy" src="assets/ui-tools.png" alt="Palette and layer inspector windows" data-i18n-alt="s7_alt"><figcaption data-i18n="s7_cap">Palette and layer inspectors for graphics debugging.</figcaption></figure>
     </div>
-      </section>
+    <p class="note" data-i18n="shots_note">The screenshots show the English interface — Kvarz itself is also available in 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska and Polski (View → Language).</p>
+  </section>
 
   <section id="accuracy" class="section">
-    <h2>Accuracy you can check</h2>
-    <p class="lead">Kvarz is tested against community test suites and real-hardware measurements — not just "games boot".</p>
+    <h2 data-i18n="accuracy_h2">Accuracy you can check</h2>
+    <p class="lead" data-i18n="acc_lead">Kvarz is tested against community test suites and real-hardware measurements — not just "games boot".</p>
     <div class="grid two">
-      <article class="card"><h3>Conformance</h3><p>jsmolka's <em>gba-tests</em> (ARM, Thumb, memory, saves, BIOS), DenSinH's <em>FuzzARM</em> and thousands of generated ARM/Thumb cases all pass.</p></article>
-      <article class="card"><h3>Cycle timing</h3><p>nba-emu's <em>hw-test</em> (timers, IRQ and DMA latency, HALTCNT, VRAM mirrors) was measured on real hardware; Kvarz passes the large majority, including DMA burst and 128&nbsp;KiB-boundary behaviour. The PPU renders mid-scanline, so raster effects land where they should.</p></article>
+      <article class="card"><h3 data-i18n="acc1_h">Conformance</h3><p data-i18n="acc1_p">jsmolka's <em>gba-tests</em> (ARM, Thumb, memory, saves, BIOS), DenSinH's <em>FuzzARM</em> and thousands of generated ARM/Thumb cases all pass.</p></article>
+      <article class="card"><h3 data-i18n="acc2_h">Cycle timing</h3><p data-i18n="acc2_p">nba-emu's <em>hw-test</em> (timers, IRQ and DMA latency, HALTCNT, VRAM mirrors) was measured on real hardware; Kvarz passes the large majority, including DMA burst and 128&nbsp;KiB-boundary behaviour. The PPU renders mid-scanline, so raster effects land where they should.</p></article>
     </div>
-    <p class="note">A few of the hardest timing cases still fail — see the <a data-repo-link href="https://github.com/__REPO__#accuracy-and-known-limitations">README</a> for the honest list.</p>
+    <p class="note"><span data-i18n="acc_note_a">A few of the hardest timing cases still fail — see the </span><a data-repo-link data-i18n="acc_note_link" href="https://github.com/__REPO__#accuracy-and-known-limitations">README</a><span data-i18n="acc_note_b"> for the honest list.</span></p>
   </section>
 
   <section id="download" class="section">
-    <h2>Download</h2>
+    <h2 data-i18n="dl_h2">Download</h2>
     <div class="grid two">
       <article class="card">
         <h3>Windows (x86-64)</h3>
-        <p>Unzip and run <code>kvarz.exe</code>. No installer, nothing written outside your user folders.</p>
+        <p data-i18n="dl_win_p">Unzip and run <code>kvarz.exe</code>. No installer, nothing written outside your user folders.</p>
         <p><a class="btn primary" href="https://github.com/__REPO__/releases/latest/download/kvarz-windows-x86_64.zip">kvarz-windows-x86_64.zip</a></p>
       </article>
       <article class="card">
-        <h3>Linux &amp; macOS</h3>
-        <p>Prebuilt archives are attached to each release when available — or build it yourself, it is one command.</p>
-        <p><a class="btn" data-repo-link href="https://github.com/__REPO__/releases/latest">All releases</a></p>
+        <h3 data-i18n="dl_other_h">Linux &amp; macOS</h3>
+        <p data-i18n="dl_other_p">Prebuilt archives are attached to each release when available — or build it yourself, it is one command.</p>
+        <p><a class="btn" data-repo-link data-i18n="dl_all" href="https://github.com/__REPO__/releases/latest">All releases</a></p>
       </article>
     </div>
-    <p class="note">The Windows build isn't code-signed (certificates cost money), so SmartScreen may say "unknown publisher" the first time: click <b>More info → Run anyway</b>. Each release includes a <code>SHA256SUMS.txt</code> to verify the download, and you can always build it yourself from source.</p>
-    <h3 class="sub">Build from source</h3>
+    <p class="note" data-i18n="dl_note">The Windows build isn't code-signed (certificates cost money), so SmartScreen may say "unknown publisher" the first time: click <b>More info → Run anyway</b>. Each release includes a <code>SHA256SUMS.txt</code> to verify the download, and you can always build it yourself from source.</p>
+    <h3 class="sub" data-i18n="dl_src_h">Build from source</h3>
 <pre><code>git clone https://github.com/__REPO__
 cd kvarz-gba
 cargo run --release -p kvarz-desktop -- path/to/game.gba</code></pre>
-    <p class="note">Needs a recent stable Rust toolchain. On Linux install <code>libasound2-dev</code> and <code>libudev-dev</code> first.</p>
+    <p class="note" data-i18n="dl_src_note">Needs a recent stable Rust toolchain. On Linux install <code>libasound2-dev</code> and <code>libudev-dev</code> first.</p>
   </section>
 
   <section class="section legal">
-    <h2>About games and legality</h2>
-    <p>Kvarz is an emulator: it runs software you already own. It <strong>does not include</strong> any commercial ROMs and does not need the console BIOS (a built-in replacement written from public documentation is used). Please dump your own cartridges and respect the copyright of game makers. Kvarz is an independent project and is not affiliated with or endorsed by Nintendo. "Game Boy Advance" is a trademark of Nintendo.</p>
+    <h2 data-i18n="legal_h2">About games and legality</h2>
+    <p data-i18n="legal_p">Kvarz is an emulator: it runs software you already own. It <strong>does not include</strong> any commercial ROMs and does not need the console BIOS (a built-in replacement written from public documentation is used). Please dump your own cartridges and respect the copyright of game makers. Kvarz is an independent project and is not affiliated with or endorsed by Nintendo. "Game Boy Advance" is a trademark of Nintendo.</p>
   </section>
 </main>
 
 <footer>
   <img src="assets/logo.svg" alt="" width="22" height="22">
-  <span>Kvarz — named after the quartz crystal that clocks the ARM7TDMI at 16.78&nbsp;MHz.</span>
+  <span data-i18n="footer_a">Kvarz — named after the quartz crystal that clocks the ARM7TDMI at 16.78&nbsp;MHz.</span>
   <span class="dim">GPL-3.0 · © 2026 dxavvv</span>
 </footer>
-<script src="site.js?v=3"></script>
+<script src="translations.js?v=4"></script>
+<script src="i18n.js?v=4"></script>
+<script src="site.js?v=4"></script>
 </body>
 </html>

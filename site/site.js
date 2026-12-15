@@ -1,3 +1,8 @@
+// Translated label from i18n.js (falls back to English if it is missing).
+function L(key, fallback) {
+  return (window.KvarzI18n && window.KvarzI18n.t(key)) || fallback;
+}
+
 // Lightbox: click a screenshot to enlarge it; close with the X, a click outside
 // the picture, or Escape.
 (function () {
@@ -7,12 +12,17 @@
   box.className = 'lightbox';
   box.setAttribute('role', 'dialog');
   box.setAttribute('aria-modal', 'true');
-  box.setAttribute('aria-label', 'Enlarged screenshot');
-  box.innerHTML = '<button class="lb-close" type="button" aria-label="Close">&times;</button>' +
+  box.innerHTML = '<button class="lb-close" type="button">&times;</button>' +
     '<img alt=""><div class="lb-caption"></div>';
   document.body.appendChild(box);
   var big = box.querySelector('img'), cap = box.querySelector('.lb-caption');
   var closeBtn = box.querySelector('.lb-close'), last = null;
+  function labels() {
+    box.setAttribute('aria-label', L('lb_label', 'Enlarged screenshot'));
+    closeBtn.setAttribute('aria-label', L('lb_close', 'Close'));
+  }
+  labels();
+  document.addEventListener('kvarz:lang', labels);
 
   function open(img) {
     last = img;
@@ -59,7 +69,11 @@
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (j) {
       if (!j || !j.tag_name) return;
-      document.getElementById('version').textContent = 'Latest release ' + j.tag_name;
+      var v = document.getElementById('version');
+      v.setAttribute('data-tag', j.tag_name);
+      // i18n.js renders "<translated label> <tag>"; without it fall back to English.
+      if (window.KvarzI18n) document.dispatchEvent(new Event('kvarz:version'));
+      else v.textContent = 'Latest release ' + j.tag_name;
     })
     .catch(function () {});
 })();

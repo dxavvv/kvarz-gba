@@ -57,4 +57,18 @@ pre{background:var(--panel);border:1px solid var(--line);border-radius:12px;padd
 .legal p{color:var(--dim);max-width:75ch;margin:0 auto;text-align:center}
 footer{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:center;margin-top:72px;padding:28px 16px;border-top:1px solid var(--line);color:var(--dim);font-size:.9rem;text-align:center}
 .dim{opacity:.7}
-@media (max-width:560px){.shots{grid-template-columns:1fr}.grid.two{grid-template-columns:1fr}.nav nav a:not(.gh){display:none}}
+@media (max-width:560px){.shots{grid-template-columns:1fr}.grid.two{grid-template-columns:1fr}.nav nav a:not(.gh){display:none}.nav-right{gap:10px}}
+/* language switcher */
+.nav-right{display:flex;align-items:center;gap:clamp(12px,2.4vw,28px)}
+.lang{position:relative}
+.lang-btn{display:inline-flex;align-items:center;gap:8px;padding:.4em .8em;border-radius:10px;border:1px solid var(--line);background:var(--panel);color:var(--text);font:inherit;font-size:.9rem;cursor:pointer;transition:border-color .15s,background .15s}
+.lang-btn:hover,.lang-btn:focus-visible,.lang.open .lang-btn{border-color:var(--accent);background:var(--raised);outline:none}
+.lang-btn .caret{opacity:.7;transition:transform .15s}
+.lang.open .lang-btn .caret{transform:rotate(180deg)}
+.lang-menu{position:absolute;right:0;top:calc(100% + 8px);z-index:20;margin:0;padding:6px;list-style:none;min-width:11.5rem;max-height:min(70vh,26rem);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 18px 50px rgba(0,0,0,.55);opacity:0;visibility:hidden;transform:translateY(-4px);transition:opacity .15s,transform .15s,visibility .15s}
+.lang.open .lang-menu{opacity:1;visibility:visible;transform:none}
+.lang-menu button{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;padding:.5em .75em;border:0;border-radius:8px;background:none;color:var(--text);font:inherit;font-size:.95rem;text-align:left;cursor:pointer}
+.lang-menu button:hover,.lang-menu button:focus-visible{background:var(--raised);outline:none}
+.lang-menu button[aria-checked="true"]{color:var(--accent);font-weight:600}
+.lang-menu button[aria-checked="true"]::after{content:"✓"}
+:lang(zh){font-family:"Segoe UI","PingFang SC","Microsoft YaHei","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif}
