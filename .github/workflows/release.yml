@@ -1,0 +1,69 @@
+name: Release
+
+# Push a tag such as v0.1.0 to build binaries and publish a GitHub release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x86_64, os: windows-latest, archive: zip }
+          - { name: linux-x86_64, os: ubuntu-latest, archive: tar.gz }
+          - { name: macos-arm64, os: macos-latest, archive: tar.gz }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux audio/gamepad headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p kvarz-desktop
+      - name: Package (zip)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist/kvarz | Out-Null
+          Copy-Item target/release/kvarz.exe, README.md, LICENSE dist/kvarz/
+          Compress-Archive -Path dist/kvarz -DestinationPath dist/kvarz-${{ matrix.name }}.zip
+      - name: Package (tar.gz)
+        if: matrix.archive == 'tar.gz'
+        run: |
+          mkdir -p dist/kvarz
+          cp target/release/kvarz README.md LICENSE dist/kvarz/
+          tar -C dist -czf dist/kvarz-${{ matrix.name }}.tar.gz kvarz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kvarz-${{ matrix.name }}
+          path: dist/kvarz-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ github.ref_name }}" assets/* \
+            --repo "${{ github.repository }}" \
+            --title "Kvarz ${{ github.ref_name }}" \
+            --generate-notes
