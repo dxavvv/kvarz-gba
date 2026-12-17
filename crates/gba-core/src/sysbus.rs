@@ -115,6 +115,11 @@ pub struct SysBus {
     key_irq: bool,
     /// Cykle do końca trwającego transferu szeregowego (0 = brak transferu).
     sio_countdown: u32,
+    /// Łącze z drugą konsolą jest włączone (zob. `link.rs`); nie jest częścią stanu zapisu.
+    pub(crate) link_on: bool,
+    /// Własny transfer (master) rozpoczęty i oczekujący na odpowiedź.
+    pub(crate) link_waiting: bool,
+    pub(crate) link_tx: Option<crate::link::LinkTransfer>,
     /// Bufor prefetch ROM: czy strumień jest aktywny, adres następnego półsłowa dla CPU,
     /// ile półsłów już pobrano i ile cykli zebrano na kolejne.
     pf_active: bool,
@@ -171,6 +176,9 @@ impl SysBus {
             prev_boundary: 0,
             key_irq: false,
             sio_countdown: 0,
+            link_on: false,
+            link_waiting: false,
+            link_tx: None,
             pf_active: false,
             pf_head: 0,
             pf_len: 0,
@@ -349,6 +357,11 @@ impl SysBus {
         let cnt = self.io16(0x128);
         if cnt & 0x80 == 0 {
             self.sio_countdown = 0; // wyzerowanie bitu Start przerywa transfer
+            self.link_waiting = false;
+            self.link_tx = None;
+            return;
+        }
+        if self.link_on && self.link_start(cnt) {
             return;
         }
         if self.sio_countdown != 0 || self.io16(0x134) & 0x8000 != 0 {
@@ -364,6 +377,40 @@ impl SysBus {
             2 => 18 * [1748, 437, 291, 146][(cnt & 3) as usize],
             _ => 0, // zegar zewnętrzny i UART: bez partnera nic się nie zdarzy
         };
+    }
+
+    /// Z włączonym łączem transfer mastera (zegar wewnętrzny w Normal, każdy start w Multi) nie
+    /// biegnie lokalnie, tylko czeka na odpowiedź od frontendu. Zwraca `true`, jeśli przejął start.
+    fn link_start(&mut self, cnt: u16) -> bool {
+        use crate::link::{LinkMode, LinkTransfer};
+        if self.link_waiting || self.io16(0x134) & 0x8000 != 0 {
+            return true;
+        }
+        let Some(mode) = LinkMode::from_bits(cnt >> 12) else {
+            return false;
+        };
+        let internal = cnt & 1 != 0;
+        if mode != LinkMode::Multi && !internal {
+            return true; // slave w trybie Normal: czeka na zegar mastera (uzbrojony)
+        }
+        let data = match mode {
+            LinkMode::Normal8 => u32::from(self.io[0x12A]),
+            LinkMode::Normal32 => u32::from_le_bytes([
+                self.io[0x120],
+                self.io[0x121],
+                self.io[0x122],
+                self.io[0x123],
+            ]),
+            LinkMode::Multi => u32::from(u16::from_le_bytes([self.io[0x12A], self.io[0x12B]])),
+        };
+        self.link_waiting = true;
+        self.link_tx = Some(LinkTransfer { mode, data });
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn advance_sio_for_test(&mut self, cycles: u32) {
+        self.advance_sio(cycles);
     }
 
     fn advance_sio(&mut self, cycles: u32) {
@@ -1243,8 +1290,15 @@ impl SysBus {
             4 => {
                 if a & 0x00FF_FFFF < IO_SIZE as u32 {
                     let off = (a & 0x3FF) as usize;
-                    self.io_write8(off, bytes[0]);
-                    self.io_write8(off + 1, bytes[1]);
+                    if off == 0x128 {
+                        // SIOCNT: zapis półsłowa jest niepodzielny – tryb (starszy bajt) musi być
+                        // znany, zanim młodszy bajt z bitem Start uruchomi transfer.
+                        self.io_write8(off + 1, bytes[1]);
+                        self.io_write8(off, bytes[0]);
+                    } else {
+                        self.io_write8(off, bytes[0]);
+                        self.io_write8(off + 1, bytes[1]);
+                    }
                 }
             }
             5 => {
@@ -1706,6 +1760,17 @@ mod tests {
         );
         assert_eq!(b.read8(0x0400_012A), 0xFF);
         assert_ne!(b.if_ & IRQ_SERIAL, 0);
+    }
+
+    #[test]
+    fn serial_control_halfword_write_uses_the_new_mode() {
+        let mut b = bus();
+        // Najpierw tryb Normal 8 bit, potem jednym zapisem Normal 32 bit + Start: tryb ma być nowy.
+        b.write16(0x0400_0128, 0);
+        b.write16(0x0400_0128, 0x1000 | 0x0080 | 0x0003);
+        b.advance(32 * 8);
+        assert_eq!(b.read32(0x0400_0120), u32::MAX);
+        assert_eq!(b.read16(0x0400_0128) & 0x80, 0);
     }
 
     #[test]

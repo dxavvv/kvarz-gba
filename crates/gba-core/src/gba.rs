@@ -222,6 +222,11 @@ impl Gba {
     }
 
     /// Dane z nagłówka kartridża: tytuł, kod gry, wydawca (GBATEK: GBA Cartridge Header).
+    /// Czy silnik wibracji w kartridżu jest teraz włączony (Drill Dozer, WarioWare: Twisted!).
+    pub fn rumble_active(&self) -> bool {
+        self.bus.cart.rumble_active()
+    }
+
     pub fn rom_info(&self) -> RomInfo {
         self.bus.cart.info()
     }

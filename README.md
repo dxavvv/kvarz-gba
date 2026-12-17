@@ -38,10 +38,13 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 | | |
 |---|---|
 | 🔍 **Sharp pixels** | Whole-number upscaling plus a linear filter for the fractional remainder: crisp at any window size, always 3:2. An optional blurred "ambient" fill from the game's own colours replaces black bars. |
+| 🎨 **Display filters** | Scanlines, an LCD grid and Scale2x pixel-art smoothing (*Settings → Video*). Screenshots and recordings stay unfiltered. |
 | 🎙 **Recording + mic** | One click or `F8` records to a standard AVI (MJPEG video + PCM audio — no ffmpeg needed). The **microphone is muted by default**; arm it with the mic button (`F7`) to mix your voice into the recording, with a live level meter. |
 | ⏪ **Rewind & turbo** | Hold `R` to rewind ~40 s. Turbo ×2…×16 or uncapped. Pacing is driven by an exact clock — 59.7 FPS, not "about 60". |
 | 💾 **Saves from other emulators** | Battery saves from mGBA, VBA/VBA-M, No$GBA, DeSmuME, RetroArch and flashcarts are recognised ([details](#save-files)). |
 | ⌨ **Remappable keys** | Every console button and shortcut can be rebound; clashes are swapped automatically. Gamepads work out of the box and their buttons can be remapped too. |
+| 🔗 **Link cable (experimental)** | Two Kvarz instances can be linked over the network (*Tools → Link cable*): Normal 8/32-bit and Multi-Player modes, one frame of added latency. See the limitations below. |
+| 📳 **Rumble** | Games with a rumble cartridge (Drill Dozer, WarioWare: Twisted!) vibrate a gamepad that supports it. |
 | 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. GameShark / Action Replay raw codes. |
 | 🌍 **10 languages** | English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska and Polski — switch any time from *View → Language*, *Settings*, or the start screen; the [website](https://dxavvv.github.io/kvarz-gba/) has the same switcher. |
 | 🖥 **Polished UI** | Start screen with recent games, side panel, fullscreen with a floating HUD, settings, built-in CPU / palette / VRAM-tile / layer inspectors. |
@@ -160,9 +163,9 @@ Kvarz is tested against community suites and real-hardware measurements:
 
 Known limitations:
 
-* No real link cable (SIO): the serial port behaves like a lone console.
+* Link cable: implemented as a frame-lockstep TCP link (2 players; Normal 8/32-bit and Multi-Player, no UART / JOY BUS, no multiboot from another console's ROM). The reply arrives about one frame late, so games with tight serial timing may fail to connect. Verified with unit tests and a loopback socket test only — not with real two-player games yet. Hosting opens a TCP port, so use it with people you trust.
 * BIOS is HLE (a real one can be supplied). Its sound-driver SWIs (0x1A–0x1E, 0x20+) are not implemented — nearly all games ship their own driver (m4a/MP2K) and don't need them. SWI cycle costs are tuned to `CpuSet`, so demos that time *other* BIOS functions will see slightly different numbers.
-* No GPIO devices apart from the RTC (no Boktai solar sensor, gyro, rumble).
+* GPIO devices: RTC and cartridge rumble (rumble is not tested on a real gamepad). No Boktai solar sensor, no gyro (WarioWare: Twisted! plays without tilt), no e-Reader or other cartridge accessories.
 * Sprites are rendered from the current OAM/VRAM state (hardware fetches them a line earlier); windows are range compares rather than the hardware's state machine.
 * Translations were written without native review — corrections are welcome. Source comments are in Polish (they cite the relevant GBATEK sections).
 * The left stick always acts as the D-pad (it can't be rebound).
@@ -196,8 +199,10 @@ docs/               architecture notes
 - [x] Translations (10 languages)
 - [x] Gamepad remapping
 - [ ] Native-speaker review of the translations
-- [ ] Link cable (SIO) over the network
-- [ ] More GPIO devices (solar sensor, gyro, rumble)
+- [x] Link cable (SIO) over the network (experimental)
+- [x] Rumble, display filters
+- [ ] Test the link cable with real two-player games
+- [ ] More GPIO devices (solar sensor, gyro), e-Reader
 - [ ] Hide the console window on Windows
 - [ ] Verified Linux and macOS release builds
 

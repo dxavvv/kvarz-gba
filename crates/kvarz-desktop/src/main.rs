@@ -9,6 +9,7 @@ mod emu;
 mod i18n;
 mod input;
 mod keymap;
+mod link;
 mod mic;
 mod png;
 mod record;

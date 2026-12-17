@@ -39,9 +39,55 @@ pub struct Cartridge {
     dirty: bool,
     /// Zegarem kartridża (GPIO) – tylko gry z biblioteką `SIIRTC_V` (Pokémon R/S/E, Boktai…).
     rtc: Option<Rtc>,
+    /// Silnik wibracji w kartridżu (Drill Dozer, WarioWare: Twisted!) – port GPIO bez RTC.
+    rumble: Option<Rumble>,
     rom_crc: u32,
     /// ROM nie miał znacznika SDK z typem pamięci – typ może zostać odgadnięty z pliku zapisu.
     kind_guessable: bool,
+}
+
+/// Kody gier (bajty 0xAC..0xAE nagłówka) z wibracją w kartridżu: Drill Dozer („V49”)
+/// i WarioWare: Twisted! („RZW”). Silnik jest podłączony do bitu 3 portu GPIO.
+fn has_rumble(rom: &[u8]) -> bool {
+    matches!(rom.get(0xAC..0xAF), Some(b"V49" | b"RZW"))
+}
+
+/// Port GPIO kartridża z silnikiem wibracji (GBATEK „GBA Cartridge Header” / port GPIO 0x80000C4):
+/// 0xC4 = dane, 0xC6 = kierunek (1 = wyjście), 0xC8 = odczyt włączony. Silnik: bit 3.
+#[derive(Default)]
+struct Rumble {
+    data: u8,
+    dir: u8,
+    readable: bool,
+}
+
+impl Rumble {
+    const MOTOR: u8 = 8;
+
+    fn write(&mut self, offset: u32, value: u16) {
+        match offset {
+            0xC4 => self.data = (value & 0xF) as u8,
+            0xC6 => self.dir = (value & 0xF) as u8,
+            0xC8 => self.readable = value & 1 != 0,
+            _ => {}
+        }
+    }
+
+    fn read(&self, offset: u32) -> Option<u16> {
+        if !self.readable {
+            return None;
+        }
+        match offset {
+            0xC4 => Some(u16::from(self.data)),
+            0xC6 => Some(u16::from(self.dir)),
+            0xC8 => Some(1),
+            _ => None,
+        }
+    }
+
+    fn motor(&self) -> bool {
+        self.dir & Self::MOTOR != 0 && self.data & Self::MOTOR != 0
+    }
 }
 
 /// Co ustalono przy wczytywaniu pliku zapisu (do pokazania użytkownikowi).
@@ -86,11 +132,13 @@ impl Cartridge {
         let backup = Self::backup_for(kind);
         let has_rtc = rom.windows(8).any(|w| w == b"SIIRTC_V");
         let rom_crc = crate::state::crc32(&rom);
+        let rumble = has_rumble(&rom).then(Rumble::default);
         Self {
             rom,
             backup,
             dirty: false,
             rtc: has_rtc.then(Rtc::new),
+            rumble,
             rom_crc,
             kind_guessable: false,
         }
@@ -148,6 +196,15 @@ impl Cartridge {
         }
     }
 
+    /// Czy silnik wibracji kartridża jest teraz włączony (grę z wibracją rozpoznaje po kodzie w nagłówku).
+    pub fn rumble_active(&self) -> bool {
+        self.rumble.as_ref().is_some_and(Rumble::motor)
+    }
+
+    pub fn has_rumble(&self) -> bool {
+        self.rumble.is_some()
+    }
+
     pub fn has_rtc(&self) -> bool {
         self.rtc.is_some()
     }
@@ -161,11 +218,18 @@ impl Cartridge {
 
     /// Odczyt portu GPIO spod `offset` (0xC4..=0xC9 w ROM-ie); `None` = zwykły odczyt ROM-u.
     pub fn gpio_read(&self, offset: u32) -> Option<u16> {
+        if let Some(r) = &self.rumble {
+            return r.read(offset);
+        }
         let rtc = self.rtc.as_ref()?;
         ((0xC4..=0xC9).contains(&offset) && rtc.readable()).then(|| rtc.read(offset))
     }
 
     pub fn gpio_write(&mut self, offset: u32, value: u16) {
+        if let Some(r) = &mut self.rumble {
+            r.write(offset, value);
+            return;
+        }
         if let Some(rtc) = &mut self.rtc
             && (0xC4..=0xC9).contains(&offset)
         {
@@ -613,6 +677,34 @@ impl Snapshot for Cartridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rumble_games_are_recognised_by_game_code() {
+        let mut rom = vec![0u8; 0x200];
+        assert!(!Cartridge::new(rom.clone()).has_rumble());
+        rom[0xAC..0xB0].copy_from_slice(b"V49E");
+        assert!(Cartridge::new(rom.clone()).has_rumble());
+        rom[0xAC..0xB0].copy_from_slice(b"RZWP");
+        assert!(Cartridge::new(rom).has_rumble());
+    }
+
+    #[test]
+    fn rumble_motor_needs_output_direction_and_bit_3() {
+        let mut rom = vec![0u8; 0x200];
+        rom[0xAC..0xB0].copy_from_slice(b"V49J");
+        let mut cart = Cartridge::new(rom);
+        cart.gpio_write(0xC4, 8);
+        assert!(!cart.rumble_active(), "bit 3 jest jeszcze wejściem");
+        cart.gpio_write(0xC6, 8);
+        assert!(cart.rumble_active());
+        cart.gpio_write(0xC4, 0);
+        assert!(!cart.rumble_active());
+        // Odczyt portu działa dopiero po włączeniu (0xC8); wcześniej to zwykły ROM.
+        assert_eq!(cart.gpio_read(0xC4), None);
+        cart.gpio_write(0xC8, 1);
+        cart.gpio_write(0xC4, 8);
+        assert_eq!(cart.gpio_read(0xC4), Some(8));
+    }
 
     #[test]
     fn load_save_accepts_padded_and_rtc_suffixed_files() {

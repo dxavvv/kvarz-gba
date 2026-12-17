@@ -23,6 +23,7 @@ pub mod cart;
 pub mod cheats;
 pub mod cpu;
 pub mod gba;
+pub mod link;
 pub mod ppu;
 pub mod rtc;
 pub mod savefile;

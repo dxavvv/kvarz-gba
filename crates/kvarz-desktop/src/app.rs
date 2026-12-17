@@ -18,6 +18,7 @@ use crate::emu::{self, Cmd, EmuHandle, Event, Machine};
 use crate::i18n::{self, Lang, t, tf};
 use crate::input;
 use crate::keymap::{self, Action};
+use crate::link;
 use crate::script::Step;
 use crate::theme::{self, ACCENT, ACCENT_DIM, CARD, CARD_HOVER, ERROR, MUTED, VIOLET, WARN};
 use crate::video::{self, Filter};
@@ -73,6 +74,7 @@ struct Windows {
     layers: bool,
     help: bool,
     about: bool,
+    link: bool,
 }
 
 struct SlotInfo {
@@ -105,6 +107,10 @@ pub struct App {
     slot: u32,
     slots: Vec<SlotInfo>,
     win: Windows,
+    /// Kabel link: ostatni stan z wątku emulacji i pola formularza.
+    link_state: emu::LinkEvent,
+    link_port: String,
+    link_addr: String,
     error: Option<String>,
     turbo_latch: bool,
     /// Tab trzymany – śledzony z surowych zdarzeń, bo egui zjada Tab na nawigację fokusa.
@@ -167,6 +173,9 @@ impl App {
                 })
                 .collect(),
             win: Windows::default(),
+            link_state: emu::LinkEvent::Closed,
+            link_port: link::DEFAULT_PORT.to_string(),
+            link_addr: String::new(),
             error: None,
             turbo_latch: false,
             tab_held: false,
@@ -191,6 +200,7 @@ impl App {
                 "tiles" => app.win.tiles = true,
                 "layers" => app.win.layers = true,
                 "help" => app.win.help = true,
+                "link" => app.win.link = true,
                 "about" => app.win.about = true,
                 _ => {}
             }
@@ -408,6 +418,14 @@ impl App {
                 }
                 Event::SaveWritten => self.save_flash = Some(Instant::now()),
                 Event::RecordingStopped(s) => self.last_recording = Some(s.path),
+                Event::Link(ev) => {
+                    match &ev {
+                        emu::LinkEvent::Connected(..) => self.toast(t("Link cable connected")),
+                        emu::LinkEvent::Lost(_) => self.toast(t("Link cable disconnected")),
+                        _ => {}
+                    }
+                    self.link_state = ev;
+                }
             }
         }
     }
@@ -1018,6 +1036,8 @@ impl App {
                 ui.checkbox(&mut self.win.palette, t("Colour palette"));
                 ui.checkbox(&mut self.win.tiles, t("VRAM tiles"));
                 ui.checkbox(&mut self.win.layers, t("Picture layers"));
+                ui.separator();
+                ui.checkbox(&mut self.win.link, t("Link cable"));
             });
             ui.menu_button(t("Help"), |ui| {
                 ui.checkbox(&mut self.win.help, t("Controls"));
@@ -2129,6 +2149,15 @@ impl App {
             .show(ctx, |ui| self.controls_ui(ui));
         self.win.help = help;
 
+        let mut link_open = self.win.link;
+        egui::Window::new(t("Link cable"))
+            .id(egui::Id::NULL.with("win_link"))
+            .open(&mut link_open)
+            .default_pos([60.0, 90.0])
+            .resizable(false)
+            .show(ctx, |ui| self.link_ui(ui));
+        self.win.link = link_open;
+
         let mut about = self.win.about;
         egui::Window::new(t("About"))
             .id(egui::Id::NULL.with("win_about"))
@@ -2339,6 +2368,67 @@ impl App {
         ui.label(
             RichText::new(t(
                 "Gamepad: the second column is for your pad. Click it, then press the new button on the pad. The left stick always acts as the D-pad.",
+            ))
+            .small()
+            .color(MUTED),
+        );
+    }
+
+    /// Okno „Link cable”: host/gość i stan połączenia.
+    fn link_ui(&mut self, ui: &mut egui::Ui) {
+        ui.set_max_width(420.0);
+        ui.label(
+            RichText::new(t(
+                "Play two-player games over the network: one player hosts, the other joins, both with a game running. Experimental – the link adds about one frame of delay.",
+            ))
+            .small()
+            .color(MUTED),
+        );
+        ui.add_space(8.0);
+        let (status, color) = link_status_text(&self.link_state);
+        ui.label(RichText::new(status).color(color));
+        ui.add_space(8.0);
+        if self.emu.is_none() {
+            ui.label(RichText::new(t("Load a game to use the link cable")).color(MUTED));
+            return;
+        }
+        let active = !matches!(
+            self.link_state,
+            emu::LinkEvent::Closed | emu::LinkEvent::Lost(_)
+        );
+        ui.add_enabled_ui(!active, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(t("Port"));
+                ui.add(egui::TextEdit::singleline(&mut self.link_port).desired_width(60.0));
+                if ui.button(t("Host")).clicked() {
+                    let port = self.link_port.trim().parse().unwrap_or(link::DEFAULT_PORT);
+                    self.send(Cmd::LinkHost(port));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.link_addr)
+                        .hint_text(t("Host address (IP or name)"))
+                        .desired_width(200.0),
+                );
+                if ui
+                    .add_enabled(
+                        !self.link_addr.trim().is_empty(),
+                        egui::Button::new(t("Join")),
+                    )
+                    .clicked()
+                {
+                    self.send(Cmd::LinkJoin(self.link_addr.clone()));
+                }
+            });
+        });
+        if active && ui.button(t("Disconnect")).clicked() {
+            self.send(Cmd::LinkStop);
+        }
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(t(
+                "Hosting opens the port to your network – allow Kvarz in the firewall and only connect to people you trust. Turbo and rewind are off while linked.",
             ))
             .small()
             .color(MUTED),
@@ -2803,6 +2893,19 @@ fn screenshot_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
+/// Tekst i kolor linii stanu kabla.
+fn link_status_text(state: &emu::LinkEvent) -> (String, Color32) {
+    use emu::LinkEvent::*;
+    match state {
+        Closed => (t("Not connected").to_owned(), MUTED),
+        Listening(port) => (tf("Waiting for a friend on port {0}…", &[port]), WARN),
+        Connecting(addr) => (tf("Connecting to {0}…", &[addr]), WARN),
+        Connected(addr, true) => (tf("Connected to {0} (you are the host)", &[addr]), ACCENT),
+        Connected(addr, false) => (tf("Connected to {0} (you joined)", &[addr]), ACCENT),
+        Lost(why) => (tf("Link lost: {0}", &[why]), ERROR),
+    }
+}
+
 /// Nazwa filtra obrazu w interfejsie.
 fn filter_label(f: Filter) -> &'static str {
     match f {
@@ -2871,6 +2974,29 @@ fn clip(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn link_status_covers_every_state() {
+        use emu::LinkEvent::*;
+        assert!(link_status_text(&Closed).0.contains("Not connected"));
+        assert!(link_status_text(&Listening(5555)).0.contains("5555"));
+        assert!(
+            link_status_text(&Connecting("a:1".into()))
+                .0
+                .contains("a:1")
+        );
+        assert!(
+            link_status_text(&Connected("b:2".into(), true))
+                .0
+                .contains("host")
+        );
+        assert!(
+            link_status_text(&Connected("b:2".into(), false))
+                .0
+                .contains("joined")
+        );
+        assert!(link_status_text(&Lost("boom".into())).0.contains("boom"));
+    }
+
     #[test]
     fn pad_status_lists_names_or_hints() {
         assert!(pad_status(&[]).contains("No gamepad"));

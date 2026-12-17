@@ -2,6 +2,7 @@
 //! Przypisanie przycisków pada jest konfigurowalne ([`PadMap`]); gałka analogowa zawsze działa jak krzyżyk.
 
 use gba_core::gba::key;
+use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
 use gilrs::{Axis, Button, Gilrs};
 
 use crate::keymap::Action;
@@ -225,6 +226,9 @@ const STICK_DEADZONE: f32 = 0.5;
 
 pub struct Pads {
     gilrs: Option<Gilrs>,
+    /// Wibracja kontrolera (silnik w kartridżu: Drill Dozer, WarioWare: Twisted!).
+    rumble: Option<Effect>,
+    rumble_on: bool,
 }
 
 impl Pads {
@@ -234,11 +238,19 @@ impl Pads {
                 for (_, pad) in g.gamepads() {
                     eprintln!("gamepad: {}", pad.name());
                 }
-                Self { gilrs: Some(g) }
+                Self {
+                    gilrs: Some(g),
+                    rumble: None,
+                    rumble_on: false,
+                }
             }
             Err(e) => {
                 eprintln!("note: gamepad support unavailable ({e})");
-                Self { gilrs: None }
+                Self {
+                    gilrs: None,
+                    rumble: None,
+                    rumble_on: false,
+                }
             }
         }
     }
@@ -254,6 +266,47 @@ impl Pads {
             }
         }
         last
+    }
+
+    /// Włącza lub wyłącza wibrację na wszystkich kontrolerach, które ją obsługują. Efekt budujemy
+    /// przy każdym włączeniu, więc pady podłączone w trakcie gry też zadrżą. Błędy ignorujemy –
+    /// brak wibracji nie powinien psuć gry.
+    pub fn set_rumble(&mut self, on: bool) {
+        if on == self.rumble_on {
+            return;
+        }
+        self.rumble_on = on;
+        let Some(g) = &mut self.gilrs else { return };
+        if !on {
+            if let Some(e) = self.rumble.take() {
+                let _ = e.stop();
+            }
+            return;
+        }
+        let ids: Vec<_> = g
+            .gamepads()
+            .filter(|(_, p)| p.is_ff_supported())
+            .map(|(id, _)| id)
+            .collect();
+        if ids.is_empty() {
+            return;
+        }
+        let effect = EffectBuilder::new()
+            .add_effect(BaseEffect {
+                kind: BaseEffectType::Strong { magnitude: 40_000 },
+                scheduling: Replay {
+                    play_for: Ticks::from_ms(1000),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .repeat(Repeat::Infinitely)
+            .gamepads(&ids)
+            .finish(g);
+        if let Ok(e) = effect {
+            let _ = e.play();
+            self.rumble = Some(e);
+        }
     }
 
     /// Nazwy podłączonych kontrolerów (do pokazania w ustawieniach).

@@ -18,6 +18,7 @@ use gba_core::rtc::RtcTime;
 use gba_core::state::Rewind;
 
 use crate::i18n::{t, tf};
+use crate::link;
 use crate::mic::Mic;
 use crate::record::{self, Recorder};
 use crate::{audio, input, png, video};
@@ -202,6 +203,12 @@ pub enum Cmd {
     StopRecording,
     /// Włącza lub wyłącza mikrofon (jego dźwięk trafia tylko do nagrania).
     SetMic(bool),
+    /// Czeka na drugą konsolę na tym porcie (kabel link przez TCP).
+    LinkHost(u16),
+    /// Łączy się z hostem pod adresem `adres[:port]`.
+    LinkJoin(String),
+    /// Zamyka lub anuluje połączenie.
+    LinkStop,
     Quit,
 }
 
@@ -213,6 +220,20 @@ pub enum Event {
     SaveWritten,
     /// Nagranie zostało domknięte (także samoczynnie, np. po osiągnięciu limitu rozmiaru).
     RecordingStopped(record::Summary),
+    Link(LinkEvent),
+}
+
+/// Stan kabla połączeniowego raportowany do interfejsu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkEvent {
+    /// Host czeka na gościa na tym porcie.
+    Listening(u16),
+    Connecting(String),
+    /// Połączono z (adres partnera, czy jesteśmy hostem).
+    Connected(String, bool),
+    /// Połączenie nie powstało albo się zerwało (powód).
+    Lost(String),
+    Closed,
 }
 
 pub struct EmuHandle {
@@ -308,6 +329,17 @@ impl Notifier {
     }
 }
 
+/// Zamyka połączenie i anuluje oczekujące; konsola wraca do trybu „samotnej”.
+fn close_link(
+    link: &mut Option<link::Link>,
+    pending: &mut Option<link::Pending>,
+    gba: &mut gba_core::Gba,
+) {
+    *link = None;
+    *pending = None;
+    gba.bus.link_enable(false);
+}
+
 fn emulation_loop(
     machine: Machine,
     audio_on: bool,
@@ -333,6 +365,8 @@ fn emulation_loop(
         note.msg(text);
     }
     let mut pads = input::Pads::new();
+    let mut link: Option<link::Link> = None;
+    let mut link_pending: Option<link::Pending> = None;
     let correction = video::ColorCorrection::new();
     let mut rewind = Rewind::new(REWIND_DEPTH);
 
@@ -399,10 +433,32 @@ fn emulation_loop(
                         note.msg(t("Microphone muted"));
                     }
                 }
+                Cmd::LinkHost(port) => {
+                    close_link(&mut link, &mut link_pending, &mut gba);
+                    match link::host(port) {
+                        Ok(p) => {
+                            note.event(Event::Link(LinkEvent::Listening(p.port)));
+                            link_pending = Some(p);
+                        }
+                        Err(e) => note.event(Event::Link(LinkEvent::Lost(e.to_string()))),
+                    }
+                }
+                Cmd::LinkJoin(addr) => {
+                    close_link(&mut link, &mut link_pending, &mut gba);
+                    note.event(Event::Link(LinkEvent::Connecting(link::normalize_addr(
+                        &addr,
+                    ))));
+                    link_pending = Some(link::join(&addr));
+                }
+                Cmd::LinkStop => {
+                    close_link(&mut link, &mut link_pending, &mut gba);
+                    note.event(Event::Link(LinkEvent::Closed));
+                }
                 Cmd::Reset => {
                     store_save(&mut gba, &mut pending_save, &machine.save_path, &note, true);
                     let (new_gba, save_note) = machine.build_noted(true);
                     gba = new_gba;
+                    gba.bus.link_enable(link.is_some());
                     if let Some(text) = save_note {
                         note.msg(text);
                     }
@@ -427,6 +483,7 @@ fn emulation_loop(
                     Ok(bytes) => match gba.load_state(&bytes) {
                         Ok(()) => {
                             rewind.clear();
+                            gba.bus.link_enable(link.is_some());
                             note.msg(tf("State loaded from slot {0}", &[&slot]));
                         }
                         Err(e) => note.msg(tf("Couldn't load the state: {0}", &[&e])),
@@ -460,9 +517,30 @@ fn emulation_loop(
 
         // --- emulacja jednej „porcji” ---
         let paused = sh.paused.load(Relaxed);
-        let speed = sh.speed.load(Relaxed); // 0 = bez limitu
+        if let Some(p) = &link_pending {
+            match p.result.try_recv() {
+                Ok(Ok(l)) => {
+                    gba.bus.link_enable(true);
+                    note.event(Event::Link(LinkEvent::Connected(
+                        l.peer.to_string(),
+                        l.is_host,
+                    )));
+                    link = Some(l);
+                    link_pending = None;
+                }
+                Ok(Err(e)) => {
+                    note.event(Event::Link(LinkEvent::Lost(e.to_string())));
+                    link_pending = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => link_pending = None,
+            }
+        }
+        // Z kablem obie konsole idą w lockstepie: bez turbo i przewijania.
+        let linked = link.is_some();
+        let speed = if linked { 1 } else { sh.speed.load(Relaxed) }; // 0 = bez limitu
         let turbo = speed != 1;
-        let rewinding = sh.rewinding.load(Relaxed) && !rewind.is_empty();
+        let rewinding = !linked && sh.rewinding.load(Relaxed) && !rewind.is_empty();
         let mut emulated = 0;
         if rewinding {
             if let Some(state) = rewind.pop() {
@@ -481,6 +559,7 @@ fn emulation_loop(
             let want = if paused { 1 } else { speed };
             let started = Instant::now();
             let mut n = 0;
+            let mut link_lost: Option<String> = None;
             loop {
                 n += 1;
                 let last = if want == UNCAPPED {
@@ -491,6 +570,19 @@ fn emulation_loop(
                 // Obraz liczymy tylko dla ostatniej klatki porcji (reszta jest i tak niewidoczna).
                 gba.set_skip_render(!last);
                 gba.run_frame();
+                if let Some(l) = &mut link {
+                    let out = link::collect(&mut gba.bus);
+                    match l.exchange(&out) {
+                        Ok(peer) => link::resolve(&mut gba.bus, out.started, &peer, l.is_host),
+                        Err(e) => {
+                            link_lost = Some(e.to_string());
+                        }
+                    }
+                }
+                if let Some(reason) = link_lost.take() {
+                    close_link(&mut link, &mut link_pending, &mut gba);
+                    note.event(Event::Link(LinkEvent::Lost(reason)));
+                }
                 frame_no = frame_no.wrapping_add(1);
                 if frame_no.is_multiple_of(REWIND_EVERY) {
                     rewind.push(gba.snapshot());
@@ -502,6 +594,7 @@ fn emulation_loop(
             gba.set_skip_render(false);
             emulated = n;
         }
+        pads.set_rumble(emulated > 0 && gba.rumble_active());
         fps_count += emulated;
         sh.total_frames.fetch_add(emulated as u64, Relaxed);
         sh.rewind_depth.store(rewind.len() as u32, Relaxed);
