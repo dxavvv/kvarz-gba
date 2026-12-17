@@ -20,6 +20,7 @@ use crate::input;
 use crate::keymap::{self, Action};
 use crate::script::Step;
 use crate::theme::{self, ACCENT, ACCENT_DIM, CARD, CARD_HOVER, ERROR, MUTED, VIOLET, WARN};
+use crate::video::{self, Filter};
 use crate::widgets::{self, Icon};
 use crate::{png, rom};
 
@@ -91,7 +92,7 @@ pub struct App {
     cheat_count: usize,
     texture: Option<TextureHandle>,
     /// (mnożnik, filtr liniowy) użyty przy ostatnim zbudowaniu tekstury gry.
-    tex_key: (usize, bool),
+    tex_key: (usize, bool, Filter),
     /// Mała tekstura z uśrednionymi kolorami obrazu – tło „ambient”.
     ambient: Option<TextureHandle>,
     /// Ostatnio użyte powiększenie obrazu na ekranie (steruje ostrym skalowaniem).
@@ -151,7 +152,7 @@ impl App {
             rom_name: String::new(),
             cheat_count: 0,
             texture: None,
-            tex_key: (1, false),
+            tex_key: (1, false, Filter::Off),
             ambient: None,
             draw_scale: 0.0,
             last_move: Instant::now(),
@@ -643,18 +644,26 @@ impl App {
     /// powiększamy całkowitą wielokrotnością (najbliższy sąsiad), a resztę do rozmiaru okna
     /// dociągamy filtrem liniowym. Dzięki temu piksele nie są nierówne ani rozmyte przy skali
     /// ułamkowej (np. pełny ekran 1080p = 6,75×).
-    fn scaling(&self) -> (usize, bool) {
+    fn scaling(&self) -> (usize, bool, Filter) {
         let s = self.draw_scale;
         if self.cfg.smooth {
-            return (1, true);
+            return (1, true, Filter::Off);
+        }
+        let f = self.cfg.filter;
+        if f != Filter::Off {
+            // Filtr rysuje linie/siatkę w teksturze, więc potrzebuje własnego mnożnika;
+            // resztę do rozmiaru okna dociąga filtr liniowy (jak przy zwykłym ostrym skalowaniu).
+            let k = f.factor(s);
+            return (k, (s - k as f32).abs() > 0.01, f);
         }
         if self.cfg.integer_scale {
-            return (1, false);
+            return (1, false, Filter::Off);
         }
         if s > 0.0 && s < 1.0 {
-            return (1, true); // pomniejszanie: filtr liniowy wygląda lepiej niż „schodki”
+            return (1, true, Filter::Off); // pomniejszanie: filtr liniowy wygląda lepiej niż „schodki”
         }
-        sharp_factor(s)
+        let (k, linear) = sharp_factor(s);
+        (k, linear, Filter::Off)
     }
 
     fn update_texture(&mut self, ctx: &egui::Context) {
@@ -664,7 +673,7 @@ impl App {
         if seq == self.last_seq && self.texture.is_some() && self.tex_key == key {
             return;
         }
-        let (k, linear) = key;
+        let (k, linear, filter) = key;
         let options = if linear {
             TextureOptions::LINEAR
         } else {
@@ -680,7 +689,12 @@ impl App {
                 ambient = ambient_cells(&f);
             }
         }
-        let image = if k == 1 {
+        let image = if filter != Filter::Off {
+            ColorImage::from_rgba_unmultiplied(
+                [WIDTH * k, HEIGHT * k],
+                &video::apply_filter(filter, &rgba, WIDTH, HEIGHT, k),
+            )
+        } else if k == 1 {
             ColorImage::from_rgba_unmultiplied([WIDTH, HEIGHT], &rgba)
         } else {
             ColorImage::from_rgba_unmultiplied(
@@ -2368,6 +2382,26 @@ impl App {
                 &mut self.cfg.smooth,
             );
             ui.separator();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(t("Display filter"));
+                    ui.label(
+                        RichText::new(t("drawn when enlarging; screenshots stay unfiltered"))
+                            .small()
+                            .color(MUTED),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("display_filter")
+                        .selected_text(filter_label(self.cfg.filter))
+                        .show_ui(ui, |ui| {
+                            for f in Filter::ALL {
+                                ui.selectable_value(&mut self.cfg.filter, f, filter_label(f));
+                            }
+                        });
+                });
+            });
+            ui.separator();
             widgets::toggle_row(
                 ui,
                 t("Ambient background"),
@@ -2767,6 +2801,16 @@ fn screenshot_dir() -> PathBuf {
         }
     }
     PathBuf::from(".")
+}
+
+/// Nazwa filtra obrazu w interfejsie.
+fn filter_label(f: Filter) -> &'static str {
+    match f {
+        Filter::Off => t("None (sharp pixels)"),
+        Filter::Scanlines => t("Scanlines"),
+        Filter::LcdGrid => t("LCD grid"),
+        Filter::Scale2x => t("Scale2x (smooth edges)"),
+    }
 }
 
 /// Linia stanu pada w oknie Controls: nazwy wykrytych kontrolerów albo podpowiedź, że nic nie widać.

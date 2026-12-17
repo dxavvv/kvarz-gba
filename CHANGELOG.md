@@ -3,6 +3,7 @@
 ## Unreleased
 
 * Interface languages: English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski. Switch from *View → Language*, *Settings* or the start screen (or `--lang xx`); the choice is remembered. The website got the same switcher.
+* Display filters (Settings → Video): scanlines, LCD grid and Scale2x pixel-art smoothing. Screenshots and recordings stay unfiltered.
 * Gamepad remapping: *Controls* has a second column for the pad — click it, press the new button on the pad; clashes are swapped; saved as `pad_<button>=…` in `kvarz.ini`.
 * Fully remappable keyboard: console buttons and all shortcuts, with swap-on-conflict, saved in `kvarz.ini`. Key hints in menus and tooltips follow the bindings.
 * Roomier side panel: padding around the contents, a divider line from the game view, wider cards, full-width save-state thumbnails, Save/Load buttons above the grid.

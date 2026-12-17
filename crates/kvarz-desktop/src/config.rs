@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use crate::i18n::Lang;
 use crate::input::PadMap;
 use crate::keymap::Keymap;
+use crate::video::Filter;
 
 /// Maksymalna długość listy ostatnio otwieranych gier.
 pub const RECENT_MAX: usize = 8;
@@ -18,6 +19,7 @@ pub struct Config {
     pub integer_scale: bool,
     /// Filtr liniowy zamiast najbliższego sąsiada.
     pub smooth: bool,
+    pub filter: Filter,
     pub volume: f32,
     pub muted: bool,
     /// Mnożnik prędkości dla turbo (2, 4, 8, 16); 0 = bez limitu.
@@ -46,6 +48,7 @@ impl Default for Config {
             frame_blend: false,
             integer_scale: false,
             smooth: false,
+            filter: Filter::Off,
             volume: 1.0,
             muted: false,
             turbo_speed: 4,
@@ -108,6 +111,7 @@ impl Config {
                 "frame_blend" => c.frame_blend = flag(),
                 "integer_scale" => c.integer_scale = flag(),
                 "smooth" => c.smooth = flag(),
+                "filter" => c.filter = Filter::from_code(value).unwrap_or_default(),
                 "muted" => c.muted = flag(),
                 "show_side_panel" => c.show_side_panel = flag(),
                 "skip_intro" => c.skip_intro = flag(),
@@ -160,6 +164,7 @@ impl Config {
             out += &format!("bios={}\n", bios.display());
         }
         out += &format!("language={}\n", self.language.code());
+        out += &format!("filter={}\n", self.filter.code());
         out += &self.keymap.to_lines();
         out += &self.pad.to_lines();
         out
@@ -194,6 +199,16 @@ mod tests {
         c.remember(std::path::Path::new("b.gba"));
         c.bios = Some("bios.bin".into());
         assert_eq!(Config::parse(&c.to_text()), c);
+    }
+
+    #[test]
+    fn display_filter_is_saved_and_unknown_values_fall_back() {
+        let c = Config {
+            filter: Filter::Scanlines,
+            ..Config::default()
+        };
+        assert_eq!(Config::parse(&c.to_text()).filter, Filter::Scanlines);
+        assert_eq!(Config::parse("filter=xbr\n").filter, Filter::Off);
     }
 
     #[test]
