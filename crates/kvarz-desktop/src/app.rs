@@ -49,6 +49,9 @@ pub struct Launch {
     /// Zrzut całego okna po N klatkach interfejsu (do testów wizualnych) i ścieżka wyniku.
     pub ui_shot: Option<(PathBuf, u32)>,
     pub windows: Vec<String>,
+    /// `--link-host` / `--link-join`: od razu zacznij hostować albo dołącz do kabla.
+    pub link_host: Option<u16>,
+    pub link_join: Option<String>,
     pub layers: u16,
     pub turbo: Option<u32>,
     /// Zacznij nagrywać od razu do tego pliku.
@@ -207,6 +210,11 @@ impl App {
         }
         if let Some(path) = launch.rom {
             app.open_rom(&cc.egui_ctx, &path);
+        }
+        if let Some(port) = launch.link_host {
+            app.send(Cmd::LinkHost(port));
+        } else if let Some(addr) = launch.link_join {
+            app.send(Cmd::LinkJoin(addr));
         }
         if let Some(path) = launch.record {
             app.send(Cmd::StartRecording(path, app.cfg.record_scale));

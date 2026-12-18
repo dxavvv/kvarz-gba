@@ -340,6 +340,13 @@ fn close_link(
     gba.bus.link_enable(false);
 }
 
+/// Podpina rdzeń pod kabel (albo go odpina): włącza łącze i ustawia rolę – host jest „rodzicem”,
+/// klient „dzieckiem” (gry czytają to z bitu SI w SIOCNT).
+fn apply_link(gba: &mut gba_core::Gba, link: Option<&link::Link>) {
+    gba.bus.link_enable(link.is_some());
+    gba.bus.link_set_child(link.is_some_and(|l| !l.is_host));
+}
+
 fn emulation_loop(
     machine: Machine,
     audio_on: bool,
@@ -458,7 +465,7 @@ fn emulation_loop(
                     store_save(&mut gba, &mut pending_save, &machine.save_path, &note, true);
                     let (new_gba, save_note) = machine.build_noted(true);
                     gba = new_gba;
-                    gba.bus.link_enable(link.is_some());
+                    apply_link(&mut gba, link.as_ref());
                     if let Some(text) = save_note {
                         note.msg(text);
                     }
@@ -483,7 +490,7 @@ fn emulation_loop(
                     Ok(bytes) => match gba.load_state(&bytes) {
                         Ok(()) => {
                             rewind.clear();
-                            gba.bus.link_enable(link.is_some());
+                            apply_link(&mut gba, link.as_ref());
                             note.msg(tf("State loaded from slot {0}", &[&slot]));
                         }
                         Err(e) => note.msg(tf("Couldn't load the state: {0}", &[&e])),
@@ -520,7 +527,7 @@ fn emulation_loop(
         if let Some(p) = &link_pending {
             match p.result.try_recv() {
                 Ok(Ok(l)) => {
-                    gba.bus.link_enable(true);
+                    apply_link(&mut gba, Some(&l));
                     note.event(Event::Link(LinkEvent::Connected(
                         l.peer.to_string(),
                         l.is_host,

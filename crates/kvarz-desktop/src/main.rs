@@ -50,7 +50,9 @@ OPTIONS:
     --record <file.avi>  start recording gameplay to a file immediately (in the window: F8)
     --fullscreen         start fullscreen
     --mic                arm the microphone immediately (muted by default; in the window: F7)
-    --open <windows>     open tool windows: settings,cpu,palette,tiles,help,about
+    --open <windows>     open tool windows: settings,cpu,palette,tiles,help,about,link
+    --link-host <port>   start hosting a link-cable game right away (e.g. 5555)
+    --link-join <addr>   join a link-cable host right away (host[:port])
     --lang <code>        interface language: en, zh, es, fr, it, pt, de, nl, sv, pl (default: en,
                          or the one chosen in View -> Language)
     --help               this help
@@ -73,6 +75,8 @@ struct Options {
     ui_shot: Option<PathBuf>,
     ui_frames: u32,
     open: Vec<String>,
+    link_host: Option<u16>,
+    link_join: Option<String>,
     layers: u16,
     turbo: Option<u32>,
     record: Option<PathBuf>,
@@ -97,6 +101,8 @@ fn parse_args() -> Result<Options, String> {
         ui_shot: None,
         ui_frames: 90,
         open: Vec::new(),
+        link_host: None,
+        link_join: None,
         layers: 0x1F00,
         turbo: None,
         record: None,
@@ -160,6 +166,14 @@ fn parse_args() -> Result<Options, String> {
                         .map_err(|_| "invalid turbo multiplier")?,
                 )
             }
+            "--link-host" => {
+                opts.link_host = Some(
+                    value("--link-host")?
+                        .parse()
+                        .map_err(|_| "invalid link port")?,
+                );
+            }
+            "--link-join" => opts.link_join = Some(value("--link-join")?),
             "--open" => opts.open = value("--open")?.split(',').map(str::to_owned).collect(),
             s if s.starts_with('-') => return Err(format!("nieznana opcja: {s}")),
             _ => opts.rom = Some(PathBuf::from(a)),
@@ -213,6 +227,8 @@ fn run_gui(opts: Options) -> Result<(), String> {
         script: opts.keys,
         ui_shot: opts.ui_shot.map(|p| (p, opts.ui_frames)),
         windows: opts.open,
+        link_host: opts.link_host,
+        link_join: opts.link_join,
         layers: opts.layers,
         turbo: opts.turbo,
         record: opts.record,

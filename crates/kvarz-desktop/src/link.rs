@@ -359,6 +359,111 @@ mod tests {
         );
     }
 
+    // ---- test od końca do końca: dwa prawdziwe rdzenie z programami ARM ----------------------
+
+    /// Mały program ARM, który konfiguruje port szeregowy i zapisuje wynik w IWRAM (0x0300_0000).
+    /// `wide` = dane przez SIODATA32 (Normal 32), inaczej przez SIOMULTI_SEND (Multi);
+    /// `wait` = po starcie czeka na koniec transferu i zapisuje odebrane słowo.
+    fn link_program(data: u32, mode: u16, start: u16, wide: bool, wait: bool) -> Vec<u8> {
+        let mut code: Vec<u32> = vec![0xE3A0_0301, 0xE280_0C01]; // r0 = 0x0400_0100
+        let mut pool: Vec<u32> = Vec::new();
+        let mut lits: Vec<(usize, usize)> = Vec::new(); // (indeks rozkazu, indeks w puli)
+        let mut ldr_lit = |code: &mut Vec<u32>, rd: u32, v: u32| {
+            pool.push(v);
+            lits.push((code.len(), pool.len() - 1));
+            code.push(0xE59F_0000 | rd << 12);
+        };
+        ldr_lit(&mut code, 1, data);
+        code.push(if wide { 0xE580_1020 } else { 0xE1C0_12BA }); // str r1,[r0,#0x20] / strh #0x2A
+        ldr_lit(&mut code, 1, u32::from(mode));
+        code.push(0xE1C0_12B8); // strh r1,[r0,#0x28]  (SIOCNT)
+        ldr_lit(&mut code, 1, u32::from(start));
+        code.push(0xE1C0_12B8);
+        if wait {
+            code.push(0xE1D0_22B8); // ldrh r2,[r0,#0x28]
+            code.push(0xE312_0080); // tst r2,#0x80
+            code.push(0x1AFF_FFFC); // bne -> ldrh
+            code.push(if wide { 0xE590_3020 } else { 0xE1D0_32B2 }); // ldr r3,[r0,#0x20] / ldrh #0x22
+            ldr_lit(&mut code, 4, 0x0300_0000);
+            code.push(0xE584_3000); // str r3,[r4]
+        }
+        code.push(0xEAFF_FFFE); // b .
+        let pool_at = code.len();
+        for (at, idx) in lits {
+            let off = (pool_at + idx - (at + 2)) * 4;
+            code[at] |= off as u32;
+        }
+        code.extend(pool);
+        code.iter().flat_map(|w| w.to_le_bytes()).collect()
+    }
+
+    /// Jedna strona kabla: uruchamia rdzeń przez kilka klatek, wymieniając pakiety z drugą stroną.
+    fn run_console(rom: Vec<u8>, mut link: Link, frames: u32) -> gba_core::Gba {
+        let mut gba = gba_core::Gba::new(rom, None, true);
+        gba.bus.link_enable(true);
+        gba.bus.link_set_child(!link.is_host);
+        for _ in 0..frames {
+            gba.run_frame();
+            let out = collect(&mut gba.bus);
+            let peer = link.exchange(&out).expect("wymiana pakietów");
+            resolve(&mut gba.bus, out.started, &peer, link.is_host);
+        }
+        gba
+    }
+
+    fn connected_pair() -> (Link, Link) {
+        let pending = host(0).unwrap();
+        let join_side = join(&format!("127.0.0.1:{}", pending.port));
+        let a = pending
+            .result
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        let b = join_side
+            .result
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap()
+            .unwrap();
+        (a, b)
+    }
+
+    #[test]
+    fn two_running_games_swap_normal32_words() {
+        let (a, b) = connected_pair();
+        // Host = master (zegar wewnętrzny, bit 0), klient = uzbrojony slave.
+        let master = link_program(0xAAAA_BBBB, 0x1000, 0x1000 | 0x80 | 1, true, true);
+        let slave = link_program(0x1111_2222, 0x1000, 0x1000 | 0x80, true, true);
+        let t = std::thread::spawn(move || run_console(slave, b, 6));
+        let mut ga = run_console(master, a, 6);
+        let mut gb = t.join().unwrap();
+        assert_eq!(
+            ga.bus.read32(0x0300_0000),
+            0x1111_2222,
+            "master dostał słowo slave'a"
+        );
+        assert_eq!(
+            gb.bus.read32(0x0300_0000),
+            0xAAAA_BBBB,
+            "slave dostał słowo mastera"
+        );
+    }
+
+    #[test]
+    fn two_running_games_in_multiplayer_mode_see_each_other() {
+        let (a, b) = connected_pair();
+        let parent = link_program(0xCAFE, 0x2000, 0x2000 | 0x80, false, true);
+        let child = link_program(0xBEEF, 0x2000, 0x2000, false, false);
+        let t = std::thread::spawn(move || run_console(child, b, 6));
+        let mut ga = run_console(parent, a, 6);
+        let mut gb = t.join().unwrap();
+        // Rodzic: SIOMULTI1 (odpowiedź dziecka) trafia do IWRAM.
+        assert_eq!(ga.bus.read32(0x0300_0000), 0xBEEF);
+        // Dziecko widzi te same dwa sloty i swój numer gracza = 1.
+        assert_eq!(gb.bus.read16(0x0400_0120), 0xCAFE);
+        assert_eq!(gb.bus.read16(0x0400_0122), 0xBEEF);
+        assert_eq!((gb.bus.read16(0x0400_0128) >> 4) & 3, 1);
+    }
+
     #[test]
     fn cancelled_host_stops_listening() {
         let p = host(0).unwrap();

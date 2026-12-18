@@ -117,6 +117,8 @@ pub struct SysBus {
     sio_countdown: u32,
     /// Łącze z drugą konsolą jest włączone (zob. `link.rs`); nie jest częścią stanu zapisu.
     pub(crate) link_on: bool,
+    /// Rola na kablu: `true` = „dziecko” (klient), `false` = „rodzic” (host). Czyta ją gra z SIOCNT.
+    pub(crate) link_child: bool,
     /// Własny transfer (master) rozpoczęty i oczekujący na odpowiedź.
     pub(crate) link_waiting: bool,
     pub(crate) link_tx: Option<crate::link::LinkTransfer>,
@@ -177,6 +179,7 @@ impl SysBus {
             key_irq: false,
             sio_countdown: 0,
             link_on: false,
+            link_child: false,
             link_waiting: false,
             link_tx: None,
             pf_active: false,
@@ -389,6 +392,12 @@ impl SysBus {
         let Some(mode) = LinkMode::from_bits(cnt >> 12) else {
             return false;
         };
+        if mode == LinkMode::Multi && self.link_child {
+            // GBATEK: w trybie Multi-Player transfer zaczyna tylko rodzic; dziecku bit Start
+            // ustawia sprzęt, więc jego własny zapis nic nie robi.
+            self.io[0x128] &= !0x80;
+            return true;
+        }
         let internal = cnt & 1 != 0;
         if mode != LinkMode::Multi && !internal {
             return true; // slave w trybie Normal: czeka na zegar mastera (uzbrojony)
@@ -406,6 +415,18 @@ impl SysBus {
         self.link_waiting = true;
         self.link_tx = Some(LinkTransfer { mode, data });
         true
+    }
+
+    /// SIOCNT w odczycie. W trybie Multi-Player z podłączonym kablem bity 2–3 to linie
+    /// terminali (GBATEK): SI (bit 2) = 0 rodzic / 1 dziecko, SD (bit 3) = 1 „wszystkie
+    /// konsole gotowe”. Gry sprawdzają je, zanim w ogóle zaczną transfer.
+    fn siocnt_read(&self) -> u16 {
+        let cnt = self.io16(0x128);
+        if self.link_on && (cnt >> 12) & 3 == 2 {
+            (cnt & !0x000C) | 0x0008 | u16::from(self.link_child) << 2
+        } else {
+            cnt
+        }
     }
 
     #[cfg(test)]
@@ -873,6 +894,7 @@ impl SysBus {
             0x04 => self.dispstat(),
             0x06 => self.ppu.vcount,
             0x84 => (self.io[0x84] & 0x80) as u16 | self.apu.status() as u16,
+            0x128 => self.siocnt_read(),
             0x90..=0x9E => {
                 let o = off - 0x90;
                 let lo = self.apu.wave_ram_read(o, &self.io) as u16;

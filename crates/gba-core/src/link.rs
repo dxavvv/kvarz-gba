@@ -93,6 +93,11 @@ impl SysBus {
         }
     }
 
+    /// Ustawia rolę na kablu: `child = false` dla hosta (rodzic), `true` dla klienta (dziecko).
+    pub fn link_set_child(&mut self, child: bool) {
+        self.link_child = child;
+    }
+
     pub fn link_enabled(&self) -> bool {
         self.link_on
     }
@@ -272,6 +277,32 @@ mod tests {
             assert_eq!(con.read16(0x0400_0124), 0xFFFF);
             assert_eq!((con.read16(SIOCNT) >> 4) & 3, id);
         }
+    }
+
+    #[test]
+    fn multiplayer_terminals_tell_parent_from_child() {
+        let (mut m, mut s) = (console(), console());
+        s.link_set_child(true);
+        m.write16(SIOCNT, 0x2000);
+        s.write16(SIOCNT, 0x2000);
+        // SD (bit 3) = „wszystkie konsole gotowe”, SI (bit 2) = 0 rodzic / 1 dziecko.
+        assert_eq!(m.read16(SIOCNT) & 0xC, 0x8);
+        assert_eq!(s.read16(SIOCNT) & 0xC, 0xC);
+        // W trybie Normal i bez kabla te bity są zwykłymi bitami zapisu.
+        s.write16(SIOCNT, 0x0000);
+        assert_eq!(s.read16(SIOCNT) & 0xC, 0);
+        s.link_enable(false);
+        s.write16(SIOCNT, 0x2000);
+        assert_eq!(s.read16(SIOCNT) & 0xC, 0);
+    }
+
+    #[test]
+    fn a_child_cannot_start_a_multiplayer_transfer() {
+        let mut s = console();
+        s.link_set_child(true);
+        s.write16(SIOCNT, 0x2000 | 0x0080);
+        assert_eq!(s.link_take_started(), None);
+        assert_eq!(s.read16(SIOCNT) & 0x80, 0, "Start dziecka jest ignorowany");
     }
 
     #[test]

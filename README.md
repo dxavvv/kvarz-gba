@@ -163,7 +163,7 @@ Kvarz is tested against community suites and real-hardware measurements:
 
 Known limitations:
 
-* Link cable: implemented as a frame-lockstep TCP link (2 players; Normal 8/32-bit and Multi-Player, no UART / JOY BUS, no multiboot from another console's ROM). The reply arrives about one frame late, so games with tight serial timing may fail to connect. Verified with unit tests and a loopback socket test only — not with real two-player games yet. Hosting opens a TCP port, so use it with people you trust.
+* Link cable: implemented as a frame-lockstep TCP link (2 players; Normal 8/32-bit and Multi-Player, no UART / JOY BUS, no multiboot from another console's ROM). The reply arrives about one frame late, so games with tight serial timing may fail to connect. Verified with unit tests, an end-to-end test that runs two cores with small ARM programs over a real TCP socket, and two real app instances (`--link-host <port>` / `--link-join <addr>` start a link from the command line) — but not with commercial two-player games yet. Hosting opens a TCP port, so use it with people you trust.
 * BIOS is HLE (a real one can be supplied). Its sound-driver SWIs (0x1A–0x1E, 0x20+) are not implemented — nearly all games ship their own driver (m4a/MP2K) and don't need them. SWI cycle costs are tuned to `CpuSet`, so demos that time *other* BIOS functions will see slightly different numbers.
 * GPIO devices: RTC and cartridge rumble (rumble is not tested on a real gamepad). No Boktai solar sensor, no gyro (WarioWare: Twisted! plays without tilt), no e-Reader or other cartridge accessories.
 * Sprites are rendered from the current OAM/VRAM state (hardware fetches them a line earlier); windows are range compares rather than the hardware's state machine.
