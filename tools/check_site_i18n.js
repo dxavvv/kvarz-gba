@@ -25,7 +25,7 @@ const codes = [...i18nSrc.matchAll(/\["([a-z]{2})", "[^"]+"\]/g)].map((m) => m[1
 let errors = 0;
 const fail = (msg) => { console.error("FAIL: " + msg); errors++; };
 
-if (codes.length !== 9) fail(`expected 9 non-English languages in i18n.js, found ${codes.length}`);
+if (codes.length !== 13) fail(`expected 13 non-English languages in i18n.js, found ${codes.length}`);
 for (const code of codes) {
   const t = T[code];
   if (!t) { fail(`no translations for "${code}"`); continue; }

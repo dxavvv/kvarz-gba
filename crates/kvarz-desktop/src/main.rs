@@ -53,8 +53,8 @@ OPTIONS:
     --open <windows>     open tool windows: settings,cpu,palette,tiles,help,about,link
     --link-host <port>   start hosting a link-cable game right away (e.g. 5555)
     --link-join <addr>   join a link-cable host right away (host[:port])
-    --lang <code>        interface language: en, zh, es, fr, it, pt, de, nl, sv, pl (default: en,
-                         or the one chosen in View -> Language)
+    --lang <code>        interface language: en, zh, es, fr, it, pt, de, nl, sv, pl, ja, ko, ru, tr
+                         (default: en, or the one chosen in View -> Language)
     --help               this help
 
 CONTROLS: arrows, X = A, Z = B, A = L, S = R, Enter = Start, Backspace = Select.
@@ -154,9 +154,8 @@ fn parse_args() -> Result<Options, String> {
             "--lang" => {
                 let code = value("--lang")?;
                 opts.lang = Some(i18n::Lang::from_code(&code).ok_or_else(|| {
-                    format!(
-                        "unknown language \"{code}\" (try: en, zh, es, fr, it, pt, de, nl, sv, pl)"
-                    )
+                    let all: Vec<&str> = i18n::Lang::ALL.iter().map(|l| l.code()).collect();
+                    format!("unknown language \"{code}\" (try: {})", all.join(", "))
                 })?);
             }
             "--turbo" => {

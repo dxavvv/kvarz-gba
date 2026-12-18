@@ -6,7 +6,8 @@
 
   var LANGS = [
     ["en", "English"], ["zh", "中文"], ["es", "Español"], ["fr", "Français"], ["it", "Italiano"],
-    ["pt", "Português"], ["de", "Deutsch"], ["nl", "Nederlands"], ["sv", "Svenska"], ["pl", "Polski"]
+    ["pt", "Português"], ["de", "Deutsch"], ["nl", "Nederlands"], ["sv", "Svenska"], ["pl", "Polski"],
+    ["ja", "日本語"], ["ko", "한국어"], ["ru", "Русский"], ["tr", "Türkçe"]
   ];
   var HTML_LANG = { zh: "zh-Hans" };
   var STORE = "kvarz-lang";

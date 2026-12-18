@@ -25,23 +25,40 @@ pub const R_SM: f32 = 6.0;
 pub const R_MD: f32 = 10.0;
 pub const R_LG: f32 = 14.0;
 
-/// Podzbiór Noto Sans SC (SIL OFL 1.1) – tylko znaki użyte w tłumaczeniach, ok. 100 KB.
-/// Generowany skryptem `tools/subset_font.py`; licencja w `assets/OFL.txt`.
-const CJK_FONT: &[u8] = include_bytes!("../assets/NotoSansSC-subset.otf");
+/// Podzbiory Noto Sans SC / JP / KR (SIL OFL 1.1) – tylko znaki użyte w tłumaczeniach (łącznie
+/// ok. 200 KB). Generowane skryptem `tools/subset_font.py`; licencja w `assets/OFL.txt`.
+/// Kolejność ma znaczenie: znak wspólny dla kilku języków bierze się z pierwszej czcionki.
+const CJK_FONTS: [(&str, &[u8]); 3] = [
+    (
+        "noto-sans-sc",
+        include_bytes!("../assets/NotoSansSC-subset.otf"),
+    ),
+    (
+        "noto-sans-jp",
+        include_bytes!("../assets/NotoSansJP-subset.otf"),
+    ),
+    (
+        "noto-sans-kr",
+        include_bytes!("../assets/NotoSansKR-subset.otf"),
+    ),
+];
 
-/// Dokłada chińskie znaki do domyślnych czcionek egui (jako ostatnia czcionka zapasowa).
+/// Dokłada znaki chińskie, japońskie i koreańskie do domyślnych czcionek egui (jako ostatnie
+/// czcionki zapasowe). Cyrylica i turecki są już w czcionce wbudowanej w egui.
 fn install_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "noto-sans-sc".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(CJK_FONT)),
-    );
-    for family in [FontFamily::Proportional, FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .push("noto-sans-sc".to_owned());
+    for (name, bytes) in CJK_FONTS {
+        fonts.font_data.insert(
+            name.to_owned(),
+            std::sync::Arc::new(egui::FontData::from_static(bytes)),
+        );
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            fonts
+                .families
+                .entry(family)
+                .or_default()
+                .push(name.to_owned());
+        }
     }
     ctx.set_fonts(fonts);
 }
@@ -119,4 +136,59 @@ pub fn apply(ctx: &egui::Context) {
             FontId::new(13.5, FontFamily::Monospace),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use skrifa::{FontRef, MetadataProvider};
+
+    /// Każdy znak CJK (interpunkcja, kana, hanzi/kanji, hangul, pełna szerokość) z tłumaczeń
+    /// zh/ja/ko musi mieć glif w którejś z dołączonych czcionek – inaczej w oknie zobaczymy
+    /// kwadracik. Po zmianie tłumaczeń trzeba przebudować podzbiory (`tools/subset_font.py`).
+    #[test]
+    fn cjk_fonts_cover_every_cjk_character_in_the_translations() {
+        let fonts: Vec<FontRef> = CJK_FONTS
+            .iter()
+            .map(|(_, bytes)| FontRef::new(bytes).expect("czcionka się nie wczytuje"))
+            .collect();
+        let is_cjk =
+            |c: char| matches!(c as u32, 0x3000..=0x9FFF | 0xAC00..=0xD7AF | 0xFF00..=0xFFEF);
+        let mut checked = 0;
+        for (n, line) in include_str!("../lang/strings.tsv").lines().enumerate() {
+            if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            }
+            // Kolumny zh, ja, ko = 1, 10, 11 (patrz nagłówek tabeli).
+            for col in [1usize, 10, 11] {
+                for c in line
+                    .split('\t')
+                    .nth(col)
+                    .unwrap_or("")
+                    .chars()
+                    .filter(|c| is_cjk(*c))
+                {
+                    checked += 1;
+                    assert!(
+                        fonts.iter().any(|f| f.charmap().map(c).is_some()),
+                        "brak glifu „{c}” (U+{:04X}) – linia {}, kolumna {col}",
+                        c as u32,
+                        n + 1
+                    );
+                }
+            }
+        }
+        for name in ["中文", "日本語", "한국어"] {
+            for c in name.chars() {
+                assert!(
+                    fonts.iter().any(|f| f.charmap().map(c).is_some()),
+                    "nazwa języka: {c}"
+                );
+            }
+        }
+        assert!(
+            checked > 500,
+            "test sprawdził podejrzanie mało znaków: {checked}"
+        );
+    }
 }

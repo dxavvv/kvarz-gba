@@ -2,7 +2,7 @@
 //!
 //! Kluczem jest angielski tekst – dzięki temu kod źródłowy zostaje czytelny, a brakujące
 //! tłumaczenie po prostu pokazuje się po angielsku. Tabela żyje w `lang/strings.tsv`
-//! (kolumny: `en zh es fr it pt de nl sv pl`), wczytywana raz przy pierwszym użyciu.
+//! (kolumny: `en zh es fr it pt de nl sv pl ja ko ru tr`), wczytywana raz przy pierwszym użyciu.
 //!
 //! * [`t`] – tekst bez parametrów, zwraca `&'static str` (można go wstawić wszędzie tam, gdzie
 //!   wcześniej stał literał).
@@ -35,10 +35,14 @@ pub enum Lang {
     Nl,
     Sv,
     Pl,
+    Ja,
+    Ko,
+    Ru,
+    Tr,
 }
 
 impl Lang {
-    pub const ALL: [Lang; 10] = [
+    pub const ALL: [Lang; 14] = [
         Lang::En,
         Lang::Zh,
         Lang::Es,
@@ -49,6 +53,10 @@ impl Lang {
         Lang::Nl,
         Lang::Sv,
         Lang::Pl,
+        Lang::Ja,
+        Lang::Ko,
+        Lang::Ru,
+        Lang::Tr,
     ];
 
     /// Kod ISO 639-1 – zapisywany w ustawieniach i przyjmowany przez `--lang`.
@@ -64,6 +72,10 @@ impl Lang {
             Lang::Nl => "nl",
             Lang::Sv => "sv",
             Lang::Pl => "pl",
+            Lang::Ja => "ja",
+            Lang::Ko => "ko",
+            Lang::Ru => "ru",
+            Lang::Tr => "tr",
         }
     }
 
@@ -80,6 +92,10 @@ impl Lang {
             Lang::Nl => "Nederlands",
             Lang::Sv => "Svenska",
             Lang::Pl => "Polski",
+            Lang::Ja => "日本語",
+            Lang::Ko => "한국어",
+            Lang::Ru => "Русский",
+            Lang::Tr => "Türkçe",
         }
     }
 
@@ -391,6 +407,14 @@ mod tests {
         assert_eq!(t("File"), "Datei");
         set(Lang::Zh);
         assert_eq!(t("File"), "文件");
+        set(Lang::Ja);
+        assert_eq!(t("File"), "ファイル");
+        set(Lang::Ko);
+        assert_eq!(t("File"), "파일");
+        set(Lang::Ru);
+        assert_eq!(t("File"), "Файл");
+        set(Lang::Tr);
+        assert_eq!(t("File"), "Dosya");
         set(Lang::En);
         assert_eq!(get(), Lang::En);
     }
@@ -413,15 +437,17 @@ mod tests {
         }
         assert_eq!(Lang::from_code("pt-BR"), Some(Lang::Pt));
         assert_eq!(Lang::from_code("zh_CN"), Some(Lang::Zh));
+        assert_eq!(Lang::from_code("ja-JP"), Some(Lang::Ja));
         assert_eq!(Lang::from_code("xx"), None);
         assert_eq!(Lang::from_code(""), None);
     }
 
     #[test]
     fn newline_escape_is_expanded() {
-        let header = "en\tzh\tes\tfr\tit\tpt\tde\tnl\tsv\tpl\n";
-        let table: &'static str =
-            Box::leak(format!("{header}a\\nb\t1\t2\t3\t4\t5\t6\t7\t8\t9\n").into_boxed_str());
+        let header = "en\tzh\tes\tfr\tit\tpt\tde\tnl\tsv\tpl\tja\tko\tru\ttr\n";
+        let table: &'static str = Box::leak(
+            format!("{header}a\\nb\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t11\t12\t13\n").into_boxed_str(),
+        );
         let rows = parse(table).unwrap();
         assert!(rows.contains_key("a\nb"));
     }

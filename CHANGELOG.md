@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-* Interface languages: English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski. Switch from *View → Language*, *Settings* or the start screen (or `--lang xx`); the choice is remembered. The website got the same switcher.
+* Interface languages: English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski, 日本語, 한국어, Русский, Türkçe. Switch from *View → Language*, *Settings* or the start screen (or `--lang xx`); the choice is remembered. The website got the same switcher.
 * Link cable over TCP (*Tools → Link cable*, experimental): Normal 8/32-bit and Multi-Player between two Kvarz instances in frame lockstep. The host is the cable's "parent" and the client the "child" (SI/SD terminal bits readable by games). Command line: `--link-host <port>`, `--link-join <addr>`. Also fixes SIOCNT halfword writes being decoded with the previous mode byte.
 * Cartridge rumble (Drill Dozer, WarioWare: Twisted!) drives gamepad force feedback.
 * Display filters (Settings → Video): scanlines, LCD grid and Scale2x pixel-art smoothing. Screenshots and recordings stay unfiltered.
