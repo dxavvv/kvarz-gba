@@ -2285,6 +2285,13 @@ impl App {
             egui::Grid::new(("key_group", group))
                 .spacing([18.0, 6.0])
                 .show(ui, |ui| {
+                    if group == 0 {
+                        // Nagłówki kolumn: klawiatura, pad (trzecia kolumna to opis przycisku).
+                        for head in [t("KEYBOARD"), t("GAMEPAD")] {
+                            ui.label(RichText::new(head).small().color(MUTED));
+                        }
+                        ui.end_row();
+                    }
                     for action in &Action::ALL[range] {
                         let waiting = self.rebinding == Some(*action);
                         let text = if waiting {
