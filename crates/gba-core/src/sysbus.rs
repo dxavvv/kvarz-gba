@@ -877,31 +877,89 @@ impl SysBus {
         u16::from_le_bytes([self.io[off], self.io[off + 1]])
     }
 
-    /// Rejestry tylko do zapisu i nieużywane obszary I/O: odczyt zwraca „open bus".
-    fn io_unreadable(off: usize) -> bool {
-        matches!(off,
-            0x10..=0x47 | 0x4C..=0x4F | 0x54..=0x5F | 0x8A..=0x8F | 0xA0..=0xAF
-            | 0xE0..=0xFF | 0x110..=0x11F | 0x136..=0x13F | 0x142..=0x14F | 0x15A..=0x1FF
-            | 0x20A..=0x2FF | 0x302..=0x3FF)
-            || (0xB0..=0xDF).contains(&off) && !matches!((off - 0xB0) % 12, 10 | 11)
+    /// Które bity rejestru da się odczytać (GBATEK; zgodne z testami „I/O read” z mGBA suite).
+    /// `None` – rejestr tylko do zapisu albo nieużywane słowo: odczyt zwraca „open bus”.
+    fn io_read_mask(off: usize) -> Option<u16> {
+        Some(match off {
+            0x08 | 0x0A => 0xDFFF, // BG0CNT/BG1CNT: bit 13 (zawijanie) istnieje tylko w BG2/BG3
+            0x48 | 0x4A => 0x3F3F, // WININ, WINOUT
+            0x50 => 0x3FFF,        // BLDCNT
+            0x52 => 0x1F1F,        // BLDALPHA
+            // Dźwięk: częstotliwości, długości i bit wyzwalający są tylko do zapisu.
+            0x60 => 0x007F,
+            0x62 | 0x68 => 0xFFC0,
+            0x64 | 0x6C | 0x74 => 0x4000,
+            0x70 => 0x00E0,
+            0x72 => 0xE000,
+            0x78 => 0xFF00,
+            0x7C => 0x40FF,
+            0x80 => 0xFF77,
+            0x82 => 0x770F,
+            // Górne połówki słów, których dolna połówka istnieje, czytają się jako zero.
+            0x66 | 0x6A | 0x6E | 0x76 | 0x7A | 0x7E | 0x86 | 0x8A => 0,
+            0x136 | 0x142 | 0x15A | 0x206 | 0x20A | 0x302 => 0,
+            // DMA: liczniki czytają się jako zero, rejestry sterujące mają nieużywane bity.
+            0xB8 | 0xC4 | 0xD0 | 0xDC => 0,
+            0xBA | 0xC6 | 0xD2 => 0xF7E0,
+            0xDE => 0xFFE0,
+            0x10..=0x47 | 0x4C..=0x4F | 0x54..=0x5F | 0x8C..=0x8F | 0xA0..=0xAF => return None,
+            0xB0..=0xFF | 0x110..=0x11F | 0x12C..=0x12F | 0x138..=0x13F => return None,
+            0x144..=0x14F | 0x15C..=0x1FF | 0x20C..=0x2FF | 0x304..=0x3FF => return None,
+            _ => 0xFFFF,
+        })
+    }
+
+    /// Rejestry portu szeregowego: to, co widać, zależy od trybu wybranego w RCNT i SIOCNT.
+    fn sio_read16(&self, off: usize) -> u16 {
+        let cnt = self.io16(0x128);
+        let mode = (cnt >> 12) & 3;
+        let value = self.io16(off);
+        match off {
+            // SIOMULTI0–3 / SIODATA32: odebrane dane w Multi-Player, rejestr danych w Normal-32.
+            0x120..=0x126 => match mode {
+                2 => value,
+                1 if off < 0x124 => value,
+                _ => 0,
+            },
+            0x128 => match mode {
+                // UART: bufor odbiorczy pusty (bit 5), brak błędu i zajętości nadajnika.
+                3 => (cnt & 0x7F8F) | 0x20,
+                2 => self.siocnt_read() & 0x7FFF,
+                _ => self.siocnt_read() & 0x7F8F,
+            },
+            0x12A if mode == 3 => 0, // UART: nic nie przyszło
+            0x134 => {
+                let rcnt = value & 0xC1FF;
+                match rcnt >> 14 {
+                    3 => rcnt & !0x0003,             // JOY bus
+                    2 => rcnt,                       // GPIO
+                    _ if mode < 2 => rcnt & !0x000A, // Normal: linie SD i SO w stanie niskim
+                    _ => rcnt,
+                }
+            }
+            // JOY bus nie jest emulowany: zostają tylko bity, które gra sama ustawia.
+            0x140 => value & 0x0040,
+            0x150..=0x156 => 0,
+            0x158 => value & 0x0030,
+            _ => value,
+        }
     }
 
     fn io_read16(&mut self, off: usize) -> u16 {
-        if Self::io_unreadable(off) {
+        let Some(mask) = Self::io_read_mask(off) else {
             return self.open_bus16(0x0400_0000 + off as u32);
-        }
-        match off {
+        };
+        let value = match off {
             0x04 => self.dispstat(),
             0x06 => self.ppu.vcount,
             0x84 => (self.io[0x84] & 0x80) as u16 | self.apu.status() as u16,
-            0x128 => self.siocnt_read(),
+            0x120..=0x12A | 0x134 | 0x140 | 0x150..=0x158 => self.sio_read16(off),
             0x90..=0x9E => {
                 let o = off - 0x90;
                 let lo = self.apu.wave_ram_read(o, &self.io) as u16;
                 let hi = self.apu.wave_ram_read(o + 1, &self.io) as u16;
                 lo | hi << 8
             }
-            0xA0..=0xA6 | 0xB8 | 0xC4 | 0xD0 | 0xDC => 0, // rejestry tylko do zapisu
             0x100 | 0x104 | 0x108 | 0x10C => self.timers[(off - 0x100) / 4].counter,
             0x130 => !self.keys & 0x3FF,
             0x200 => self.ie,
@@ -910,7 +968,8 @@ impl SysBus {
             0x208 => self.ime as u16,
             o if o + 1 < IO_SIZE => self.io16(o),
             _ => 0,
-        }
+        };
+        value & mask
     }
 
     fn io_read8(&mut self, off: usize) -> u8 {
@@ -961,7 +1020,14 @@ impl SysBus {
                 self.io[off] = v;
                 self.update_keypad_irq();
             }
-            0x128 | 0x129 => {
+            // SIOMULTI0–3 w trybie Multi-Player przyjmują tylko dane z łącza.
+            0x120..=0x127 if (self.io[0x129] >> 4) & 3 == 2 => {}
+            0x128 => {
+                // Numer gracza i flaga błędu (bity 4–6) są tylko do odczytu.
+                self.io[off] = (v & !0x70) | (self.io[off] & 0x70);
+                self.sio_control_written();
+            }
+            0x129 => {
                 self.io[off] = v;
                 self.sio_control_written();
             }
@@ -1814,6 +1880,33 @@ mod tests {
         assert_eq!(b.read32(0x0100_0000), 0xE1A0_0000);
         b.fetch16(0x0300_0002);
         assert_eq!(b.read16(0x1000_0000) as u32, b.open_bus & 0xFFFF);
+    }
+
+    #[test]
+    fn partially_readable_registers_hide_write_only_bits() {
+        let mut b = bus();
+        for (reg, visible) in [(0x008, 0xDFFF), (0x048, 0x3F3F), (0x064, 0x4000)] {
+            b.write16(0x0400_0000 + reg, 0xFFFF);
+            assert_eq!(b.read16(0x0400_0000 + reg), visible, "rejestr {reg:#x}");
+        }
+        assert_eq!(b.read16(0x0400_00B8), 0, "licznik DMA czyta się jako zero");
+        assert_eq!(b.read16(0x0400_0066), 0, "górna połówka SOUND1CNT_X");
+    }
+
+    #[test]
+    fn serial_registers_depend_on_the_selected_mode() {
+        let mut b = bus();
+        b.write16(0x0400_0128, 0x2000); // Multi-Player
+        b.write16(0x0400_0120, 0xFFFF);
+        assert_eq!(b.read16(0x0400_0120), 0, "SIOMULTI0 jest tylko do odczytu");
+        b.write16(0x0400_0128, 0x1000); // Normal 32
+        b.write32(0x0400_0120, 0x1234_5678);
+        assert_eq!(b.read32(0x0400_0120), 0x1234_5678);
+        b.write16(0x0400_0128, 0x3000); // UART
+        assert_eq!(b.read16(0x0400_0128), 0x3020, "bufor odbiorczy pusty");
+        b.write16(0x0400_0128, 0x0000); // Normal 8: SD i SO czytają się jako 0
+        b.write16(0x0400_0134, 0x00FF);
+        assert_eq!(b.read16(0x0400_0134), 0x00F5);
     }
 
     #[test]
