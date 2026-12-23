@@ -1526,6 +1526,11 @@ impl Bus for SysBus {
     fn idle(&mut self, cycles: u32) {
         self.cycles += cycles;
         self.prefetch_advance(cycles);
+        // „Prefetch Disable Bug” (GBATEK): bez bufora prefetch pobranie opcodu z ROM-u po cyklu
+        // wewnętrznym (MUL, przesunięcie o rejestr, LDR…) jest nieseryjne.
+        if self.waitcnt & 0x4000 == 0 {
+            self.next_seq = u32::MAX;
+        }
     }
 
     fn irq_pending(&self) -> bool {
