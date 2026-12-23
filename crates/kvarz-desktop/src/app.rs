@@ -43,6 +43,8 @@ pub struct Launch {
     pub rom: Option<PathBuf>,
     /// `--patch`: łatka tylko dla ROM-u z wiersza poleceń.
     pub patch: Option<PathBuf>,
+    /// `--resume`: od razu wróć do końca poprzedniej sesji.
+    pub resume: bool,
     pub bios: Option<PathBuf>,
     pub skip_intro: Option<bool>,
     pub audio: bool,
@@ -111,6 +113,8 @@ pub struct App {
     toasts: Vec<Toast>,
     slot: u32,
     slots: Vec<SlotInfo>,
+    /// Miniatury punktów powrotu na liście ostatnich gier (wg ścieżki nazw zapisów).
+    recent_thumbs: std::collections::HashMap<PathBuf, Option<TextureHandle>>,
     win: Windows,
     /// Kabel link: ostatni stan z wątku emulacji i pola formularza.
     link_state: emu::LinkEvent,
@@ -171,6 +175,7 @@ impl App {
             last_seq: u64::MAX,
             toasts: Vec::new(),
             slot: 1,
+            recent_thumbs: std::collections::HashMap::new(),
             slots: (0..SLOTS)
                 .map(|_| SlotInfo {
                     thumb: None,
@@ -210,8 +215,15 @@ impl App {
                 _ => {}
             }
         }
-        if let Some(path) = launch.rom {
-            app.open_game(&cc.egui_ctx, &path, launch.patch.as_deref());
+        if let Some(path) = launch.rom
+            && app.open_game(&cc.egui_ctx, &path, launch.patch.as_deref())
+            && launch.resume
+            && app
+                .emu
+                .as_ref()
+                .is_some_and(|e| emu::resume_available(&e.rom_path))
+        {
+            app.send(Cmd::Resume);
         }
         if let Some(port) = launch.link_host {
             app.send(Cmd::LinkHost(port));
@@ -276,7 +288,9 @@ impl App {
         // Otwarta (upuszczona) sama łatka: gramy w ROM o tej samej nazwie z tą właśnie łatką.
         if patch::is_patch_file(path) {
             match patch::rom_beside(path) {
-                Some(rom) => self.open_game(ctx, &rom, Some(path)),
+                Some(rom) => {
+                    self.open_game(ctx, &rom, Some(path));
+                }
                 None => self.show_open_error(
                     path,
                     t("No ROM with the same name as this patch was found. Put the patch next to its ROM and give both the same name."),
@@ -287,6 +301,13 @@ impl App {
         }
     }
 
+    /// Otwiera grę i wraca do miejsca, w którym skończyła się poprzednia sesja.
+    fn continue_rom(&mut self, ctx: &egui::Context, path: &Path) {
+        if self.open_game(ctx, path, None) {
+            self.send(Cmd::Resume);
+        }
+    }
+
     fn show_open_error(&mut self, path: &Path, message: &str) {
         self.error = Some(format!(
             "{}\n\n{message}",
@@ -294,12 +315,13 @@ impl App {
         ));
     }
 
-    fn open_game(&mut self, ctx: &egui::Context, path: &Path, patch_file: Option<&Path>) {
+    /// Zwraca `false`, gdy gry nie dało się uruchomić (poprzednia działa dalej).
+    fn open_game(&mut self, ctx: &egui::Context, path: &Path, patch_file: Option<&Path>) -> bool {
         let game = match patch::load_game(path, patch_file) {
             Ok(g) => g,
             Err(e) => {
                 self.show_open_error(path, &e);
-                return;
+                return false;
             }
         };
         let bios = match &self.cfg.bios {
@@ -330,6 +352,7 @@ impl App {
         self.cheat_count = cheats.len();
         // Stara gra musi się zamknąć (i zapisać) przed startem nowej.
         self.emu = None;
+        self.recent_thumbs.clear();
         let machine = Machine {
             rom: game.rom,
             bios,
@@ -365,9 +388,28 @@ impl App {
                 &[&name.to_string_lossy()],
             ));
         }
+        true
+    }
+
+    /// Jeśli dla gry z listy jest punkt powrotu: jego miniatura (`Some(None)` – bez obrazka).
+    fn resume_point(&mut self, ctx: &egui::Context, rom: &Path) -> Option<Option<TextureHandle>> {
+        let base = if patch::find_beside(rom).is_some() {
+            patch::patched_name(rom)
+        } else {
+            rom.to_path_buf()
+        };
+        if !rom.exists() || !emu::resume_available(&base) {
+            return None;
+        }
+        let thumb = self.recent_thumbs.entry(base).or_insert_with_key(|base| {
+            let name = format!("resume:{}", base.display());
+            load_thumb(ctx, &name, &emu::resume_thumb_path(base))
+        });
+        Some(thumb.clone())
     }
 
     fn close_game(&mut self) {
+        self.recent_thumbs.clear();
         self.emu = None;
         self.info = None;
         self.texture = None;
@@ -402,12 +444,7 @@ impl App {
         if slot.modified.is_none() {
             return;
         }
-        if let Ok(bytes) = std::fs::read(emu::thumb_path(rom_path, n))
-            && bytes.len() == emu::THUMB_W * emu::THUMB_H * 3
-        {
-            let img = ColorImage::from_rgb([emu::THUMB_W, emu::THUMB_H], &bytes);
-            slot.thumb = Some(ctx.load_texture(format!("slot{n}"), img, TextureOptions::LINEAR));
-        }
+        slot.thumb = load_thumb(ctx, &format!("slot{n}"), &emu::thumb_path(rom_path, n));
     }
 
     // ---- sterowanie --------------------------------------------------------------------
@@ -875,6 +912,20 @@ impl App {
                     .clicked()
                 {
                     self.send(Cmd::Reset);
+                    ui.close();
+                }
+                let can_continue = self
+                    .emu
+                    .as_ref()
+                    .is_some_and(|e| emu::resume_available(&e.rom_path));
+                if ui
+                    .add_enabled(
+                        can_continue,
+                        egui::Button::new(t("Continue last session")),
+                    )
+                    .clicked()
+                {
+                    self.send(Cmd::Resume);
                     ui.close();
                 }
                 ui.separator();
@@ -1913,6 +1964,7 @@ impl App {
                 }
             });
         let mut open: Option<PathBuf> = None;
+        let mut resume: Option<PathBuf> = None;
         // Tło: delikatny gradient i poświata za logo.
         let full = ui.max_rect();
         widgets::gradient_rect(
@@ -2021,6 +2073,7 @@ impl App {
                                 .map(|d| d.display().to_string())
                                 .unwrap_or_default();
                             let exists = p.exists();
+                            let point = self.resume_point(&ctx, &p);
                             let (rect, resp) = ui
                                 .allocate_exact_size(Vec2::new(480.0, 60.0), egui::Sense::click());
                             let hot = resp.hovered() && exists;
@@ -2039,16 +2092,27 @@ impl App {
                                 ),
                                 egui::StrokeKind::Inside,
                             );
+                            // Lewa kratka 60×40: ekran z końca ostatniej sesji albo inicjały.
                             let badge = egui::Rect::from_min_size(
                                 rect.left_top() + egui::vec2(10.0, 10.0),
-                                Vec2::splat(40.0),
+                                egui::vec2(60.0, 40.0),
                             );
-                            widgets::paint_badge(painter, badge, &name, &widgets::initials(&name));
+                            match &point {
+                                Some(Some(thumb)) => {
+                                    painter.image(thumb.id(), badge, FULL_UV, Color32::WHITE);
+                                }
+                                _ => widgets::paint_badge(
+                                    painter,
+                                    egui::Rect::from_center_size(badge.center(), Vec2::splat(40.0)),
+                                    &name,
+                                    &widgets::initials(&name),
+                                ),
+                            }
                             let color = if exists { theme::TEXT } else { MUTED };
                             painter.text(
-                                rect.left_top() + egui::vec2(62.0, 12.0),
+                                rect.left_top() + egui::vec2(82.0, 12.0),
                                 Align2::LEFT_TOP,
-                                ellipsize(&name, 40),
+                                ellipsize(&name, if point.is_some() { 30 } else { 38 }),
                                 egui::FontId::proportional(15.5),
                                 color,
                             );
@@ -2057,16 +2121,47 @@ impl App {
                             } else if dir.is_empty() {
                                 t("working directory").to_owned()
                             } else {
-                                clip(&dir, 58)
+                                clip(&dir, if point.is_some() { 40 } else { 55 })
                             };
                             painter.text(
-                                rect.left_top() + egui::vec2(62.0, 34.0),
+                                rect.left_top() + egui::vec2(82.0, 34.0),
                                 Align2::LEFT_TOP,
                                 sub,
                                 egui::FontId::proportional(12.0),
                                 MUTED,
                             );
-                            if hot {
+                            if point.is_some() {
+                                let button = egui::Rect::from_center_size(
+                                    rect.right_center() - egui::vec2(66.0, 0.0),
+                                    egui::vec2(108.0, 32.0),
+                                );
+                                // Dodany po wierszu, więc to on dostaje kliknięcie w swoim polu.
+                                let cont = ui.interact(
+                                    button,
+                                    resp.id.with("continue"),
+                                    egui::Sense::click(),
+                                );
+                                let painter = ui.painter();
+                                painter.rect_filled(
+                                    button,
+                                    9.0,
+                                    if cont.hovered() { ACCENT } else { ACCENT_DIM },
+                                );
+                                painter.text(
+                                    button.center(),
+                                    Align2::CENTER_CENTER,
+                                    t("Continue"),
+                                    egui::FontId::proportional(13.5),
+                                    if cont.hovered() {
+                                        Color32::BLACK
+                                    } else {
+                                        theme::TEXT
+                                    },
+                                );
+                                if cont.clicked() {
+                                    resume = Some(p.clone());
+                                }
+                            } else if hot {
                                 widgets::paint_icon(
                                     painter,
                                     rect.right_center() - egui::vec2(26.0, 0.0),
@@ -2111,7 +2206,9 @@ impl App {
                     });
                 });
             });
-        if let Some(p) = open {
+        if let Some(p) = resume {
+            self.continue_rom(&ctx, &p);
+        } else if let Some(p) = open {
             self.open_rom(&ctx, &p);
         }
     }
@@ -3012,6 +3109,16 @@ fn clip(s: &str, max: usize) -> String {
             chars[chars.len() - (max - 1)..].iter().collect::<String>()
         )
     }
+}
+
+/// Miniatura 120×80 (surowe RGB) zapisana obok stanu.
+fn load_thumb(ctx: &egui::Context, name: &str, path: &Path) -> Option<TextureHandle> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() != emu::THUMB_W * emu::THUMB_H * 3 {
+        return None;
+    }
+    let img = ColorImage::from_rgb([emu::THUMB_W, emu::THUMB_H], &bytes);
+    Some(ctx.load_texture(name, img, TextureOptions::LINEAR))
 }
 
 #[cfg(test)]

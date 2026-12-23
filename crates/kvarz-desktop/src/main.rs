@@ -36,6 +36,7 @@ USAGE:
 
 OPTIONS:
     --patch <file>       apply an IPS/UPS/BPS patch (default: <rom>.bps/.ups/.ips if present)
+    --resume             continue where the last session ended (if it can)
     --bios <file>        use a real BIOS (default: built-in HLE replacement)
     --skip-intro         with a real BIOS: skip the logo animation
     --scale <1-8>        initial window scale (default 4)
@@ -67,6 +68,7 @@ Full list of shortcuts: Help menu -> Controls.
 struct Options {
     rom: Option<PathBuf>,
     patch: Option<PathBuf>,
+    resume: bool,
     bios: Option<PathBuf>,
     skip_intro: bool,
     scale: u32,
@@ -94,6 +96,7 @@ fn parse_args() -> Result<Options, String> {
     let mut opts = Options {
         rom: None,
         patch: None,
+        resume: false,
         bios: None,
         skip_intro: false,
         scale: 4,
@@ -123,6 +126,7 @@ fn parse_args() -> Result<Options, String> {
                 std::process::exit(0);
             }
             "--patch" => opts.patch = Some(value("--patch")?.into()),
+            "--resume" => opts.resume = true,
             "--bios" => opts.bios = Some(value("--bios")?.into()),
             "--skip-intro" => opts.skip_intro = true,
             "--scale" => opts.scale = value("--scale")?.parse().map_err(|_| "invalid scale")?,
@@ -263,6 +267,7 @@ fn run_gui(opts: Options) -> Result<(), String> {
     let launch = app::Launch {
         rom: opts.rom,
         patch: opts.patch,
+        resume: opts.resume,
         bios: opts.bios,
         skip_intro: opts.skip_intro.then_some(true),
         audio: opts.audio,

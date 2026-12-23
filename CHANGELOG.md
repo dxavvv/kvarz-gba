@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* Continue where you left off: closing a game stores the exact spot (`game.resume`), and the start screen offers *Continue* with the last picture (also *Emulation → Continue last session*, `--resume`). Not offered when the game's save is newer than that spot.
 * ROM hacks and translations: IPS, UPS and BPS patches named like the ROM (`game.gba` + `game.ups`) are applied in memory, or pass `--patch <file>`, or drop the patch on the window. Checksummed formats refuse the wrong ROM, and patched games keep their own save (`game.patched.sav`) so the original's progress is safe.
 * Accuracy, measured with the mGBA test suite (5267 → 6339 of 7002 checks): write-only I/O bits and serial registers read like the hardware, ROM fetches after internal cycles are non-sequential, immediate DMA starts two cycles late, interrupt entry and serial transfer timing fixed, SRAM unaligned reads, and the built-in BIOS now matches the real one in `ArcTan`/`ArcTan2` side effects and `CpuSet` edge cases.
 * Windows: no stray console window when started by double-click (command-line use is unchanged), the app and its window have their own icon, and crashes leave a `crash.log` with a message box.

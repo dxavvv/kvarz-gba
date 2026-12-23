@@ -123,6 +123,37 @@ pub fn thumb_path(rom_path: &Path, slot: u32) -> PathBuf {
     rom_path.with_extension(format!("ss{slot}.rgb"))
 }
 
+/// Stan zapisywany przy zamykaniu gry, żeby można było wrócić w to samo miejsce.
+pub fn resume_path(rom_path: &Path) -> PathBuf {
+    rom_path.with_extension("resume")
+}
+
+pub fn resume_thumb_path(rom_path: &Path) -> PathBuf {
+    rom_path.with_extension("resume.rgb")
+}
+
+/// Krótsze sesje (ok. 10 s gry) nie nadpisują punktu powrotu – np. gra otwarta przez pomyłkę.
+const RESUME_MIN_FRAMES: u32 = 600;
+
+/// Czy zamykana sesja ma zapisać nowy punkt powrotu. Krótka robi to tylko, gdy stary i tak
+/// jest już nieważny (np. tuż po kontynuacji, która przepisała zapis gry).
+fn keeps_resume_point(frames: u32, old_point_usable: bool) -> bool {
+    frames >= RESUME_MIN_FRAMES || (frames > 0 && !old_point_usable)
+}
+
+/// Czy jest do czego wracać: stan istnieje, a zapis gry nie jest od niego nowszy (inaczej
+/// kontynuacja cofnęłaby postęp zapisany później, choćby w innym emulatorze).
+pub fn resume_available(rom_path: &Path) -> bool {
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(state) = modified(&resume_path(rom_path)) else {
+        return false;
+    };
+    save_candidates(&rom_path.with_extension("sav"))
+        .iter()
+        .find_map(|p| modified(p))
+        .is_none_or(|save| save <= state)
+}
+
 /// Czas lokalny dla zegara RTC kartridża (np. w Pokémonach).
 pub fn local_time() -> RtcTime {
     use chrono::{Datelike, Timelike};
@@ -196,6 +227,8 @@ pub enum Cmd {
     Reset,
     SaveState(u32),
     LoadState(u32),
+    /// Wróć do miejsca, w którym skończyła się poprzednia sesja.
+    Resume,
     Screenshot(PathBuf),
     StepFrame,
     /// Zaczyna nagrywanie do pliku AVI z powiększeniem obrazu N×.
@@ -486,6 +519,19 @@ fn emulation_loop(
                     });
                     note.event(Event::SlotChanged(slot));
                 }
+                Cmd::Resume => {
+                    let loaded = std::fs::read(resume_path(&machine.rom_path))
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| gba.load_state(&bytes));
+                    match loaded {
+                        Ok(()) => {
+                            rewind.clear();
+                            apply_link(&mut gba, link.as_ref());
+                            note.msg(t("Continued where you left off"));
+                        }
+                        Err(e) => note.msg(tf("Couldn't load the state: {0}", &[&e])),
+                    }
+                }
                 Cmd::LoadState(slot) => match std::fs::read(machine.state_path(slot)) {
                     Ok(bytes) => match gba.load_state(&bytes) {
                         Ok(()) => {
@@ -732,6 +778,14 @@ fn emulation_loop(
         &note,
         false,
     );
+    // Po zapisie gry, żeby stan był od niego młodszy.
+    if keeps_resume_point(frame_no, resume_available(&machine.rom_path)) {
+        let _ = std::fs::write(
+            resume_thumb_path(&machine.rom_path),
+            thumbnail(gba.framebuffer()),
+        );
+        let _ = std::fs::write(resume_path(&machine.rom_path), gba.save_state());
+    }
 }
 
 /// Domyka nagranie (jeśli trwa), zapisuje plik i powiadamia interfejs.
@@ -840,6 +894,37 @@ mod tests {
         let t = thumbnail(&fb);
         assert_eq!(t.len(), THUMB_W * THUMB_H * 3);
         assert_eq!(&t[..3], &[0x12, 0x34, 0x56]);
+    }
+
+    #[test]
+    fn resume_is_offered_only_while_the_save_is_not_newer() {
+        let dir = std::env::temp_dir().join(format!("kvarz-resume-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rom = dir.join("game.gba");
+        let at = |path: &Path, seconds: u64| {
+            std::fs::write(path, b"x").unwrap();
+            let time = std::time::UNIX_EPOCH + Duration::from_secs(seconds);
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .and_then(|f| f.set_modified(time))
+                .unwrap();
+        };
+        assert!(!resume_available(&rom), "nie ma stanu");
+        at(&resume_path(&rom), 1000);
+        assert!(resume_available(&rom), "gra bez zapisu");
+        at(&dir.join("game.sav"), 900);
+        assert!(resume_available(&rom));
+        at(&dir.join("game.sav"), 2000);
+        assert!(!resume_available(&rom), "zapis nowszy niż stan");
+        assert!(keeps_resume_point(1, false), "nie ma czego stracić");
+        assert!(
+            !keeps_resume_point(1, true),
+            "krótka sesja chroni stary punkt"
+        );
+        assert!(keeps_resume_point(RESUME_MIN_FRAMES, true));
+        assert!(!keeps_resume_point(0, false));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
