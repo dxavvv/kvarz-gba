@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
 
 * Continue where you left off: closing a game stores the exact spot (`game.resume`), and the start screen offers *Continue* with the last picture (also *Emulation → Continue last session*, `--resume`). Not offered when the game's save is newer than that spot.
 * ROM hacks and translations: IPS, UPS and BPS patches named like the ROM (`game.gba` + `game.ups`) are applied in memory, or pass `--patch <file>`, or drop the patch on the window. Checksummed formats refuse the wrong ROM, and patched games keep their own save (`game.patched.sav`) so the original's progress is safe.

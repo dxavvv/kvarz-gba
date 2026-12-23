@@ -56,10 +56,15 @@ jobs:
     # Publish whatever built successfully, even if one platform failed.
     if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') }}
     steps:
+      - uses: actions/checkout@v4
+        with:
+          path: src
       - uses: actions/download-artifact@v4
         with:
           path: assets
           merge-multiple: true
+      - name: Release notes from the changelog
+        run: awk -v head="## ${GITHUB_REF_NAME#v}" '{ sub(/\r$/, "") } $0 == head { on = 1; next } /^## / { on = 0 } on' src/CHANGELOG.md > notes.md
       - name: Checksums
         run: cd assets && sha256sum kvarz-* > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Create the release (or add files to an existing one)
@@ -69,8 +74,10 @@ jobs:
           if gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "${{ github.ref_name }}" assets/* --clobber --repo "${{ github.repository }}"
           else
+            notes=(--generate-notes)
+            if grep -q . notes.md; then notes=(--notes-file notes.md); fi
             gh release create "${{ github.ref_name }}" assets/* \
               --repo "${{ github.repository }}" \
               --title "Kvarz ${{ github.ref_name }}" \
-              --generate-notes
+              "${notes[@]}"
           fi
