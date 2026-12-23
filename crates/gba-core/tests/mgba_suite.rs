@@ -22,7 +22,7 @@ const SECTIONS: [(&str, u32); 13] = [
     ("BIOS math", 615),
     ("DMA", 1244),
     ("SIO register R/W", 90),
-    ("SIO timing", 0),
+    ("SIO timing", 8),
     ("Misc. edge case", 6),
 ];
 

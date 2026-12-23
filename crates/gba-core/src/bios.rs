@@ -50,6 +50,9 @@ pub fn stub_bios() -> Vec<u8> {
 /// by `CpuSet` do HALTCNT miał te same czasy co na sprzęcie (nba hw-test: haltcnt).
 const SWI_ENTRY_CYCLES: u32 = 59;
 const SWI_EXIT_CYCLES: u32 = 46;
+/// `Halt`/`Stop` to jeden zapis i `bx lr`, więc powrót po przebudzeniu jest krótszy niż po
+/// funkcjach z pętlami (mGBA suite: SIO timing).
+const HALT_EXIT_CYCLES: u32 = 27;
 
 pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
     bus.idle(SWI_ENTRY_CYCLES);
@@ -110,7 +113,11 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
         0x27 => bus.write8(REG_HALTCNT, cpu.regs.get(2) as u8), // CustomHalt
         _ => {} // sterownik dźwięku BIOS-u (0x1A+) i inne rzadkie funkcje: no-op
     }
-    bus.bios_exit_cost(SWI_EXIT_CYCLES);
+    bus.bios_exit_cost(if matches!(num, 0x02 | 0x03) {
+        HALT_EXIT_CYCLES
+    } else {
+        SWI_EXIT_CYCLES
+    });
     // Prawdziwy BIOS wraca z SWI przez `movs pc, lr`, czyli opróżnia potok i pobiera od nowa
     // dwa opcody z adresu powrotu (to kosztuje, zwłaszcza w ROM-ie).
     if !cpu.flushed {

@@ -380,8 +380,9 @@ impl SysBus {
                 let bits = if mode == 0 { 8 } else { 32 };
                 bits * if cnt & 2 != 0 { 8 } else { 64 }
             }
-            // Multi-player: ramka ok. 18 bitów przy 9600/38400/57600/115200 bd.
-            2 => 18 * [1748, 437, 291, 146][(cnt & 3) as usize],
+            // Multi-player bez partnera: ramka 18 bitów przy 9600/38400/57600/115200 bd i jeszcze
+            // 512 cykli czekania na milczących graczy (mGBA suite: SIO timing).
+            2 => 18 * [1748, 437, 291, 146][(cnt & 3) as usize] + 512,
             _ => 0, // zegar zewnętrzny i UART: bez partnera nic się nie zdarzy
         };
     }
@@ -1942,7 +1943,7 @@ mod tests {
         let mut b = bus();
         b.write16(0x0400_012A, 0x1234);
         b.write16(0x0400_0128, 0x2000 | 0x0080); // multi-player, 9600 bd
-        b.advance(18 * 1748);
+        b.advance(18 * 1748 + 512);
         assert_eq!(b.read16(0x0400_0120), 0x1234);
         assert_eq!(b.read16(0x0400_0122), 0xFFFF);
         assert_eq!(b.read16(0x0400_0128) & 0x80, 0);
