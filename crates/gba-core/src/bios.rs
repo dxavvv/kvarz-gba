@@ -66,10 +66,20 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
         0x06 => div(cpu, cpu.regs.get(0) as i32, cpu.regs.get(1) as i32),
         0x07 => div(cpu, cpu.regs.get(1) as i32, cpu.regs.get(0) as i32),
         0x08 => cpu.regs.set(0, isqrt(cpu.regs.get(0))),
-        0x09 => cpu.regs.set(0, arctan(cpu.regs.get(0) as i32) as u32),
+        0x09 => {
+            // Prawdziwy BIOS zostawia w r1 i r3 wartości pośrednie wielomianu.
+            let t = arctan(cpu.regs.get(0) as i32);
+            cpu.regs.set(0, t.angle as u32);
+            cpu.regs.set(1, t.a as u32);
+            cpu.regs.set(3, t.b as u32);
+        }
         0x0A => {
-            let r = arctan2(cpu.regs.get(0) as i32, cpu.regs.get(1) as i32);
-            cpu.regs.set(0, r as u16 as u32);
+            let (angle, a) = arctan2(cpu.regs.get(0) as i32, cpu.regs.get(1) as i32);
+            cpu.regs.set(0, angle as u16 as u32);
+            if let Some(a) = a {
+                cpu.regs.set(1, a as u32);
+            }
+            cpu.regs.set(3, 0x170); // stała z prawdziwego BIOS-u
         }
         0x0B => cpu_set(cpu, bus),
         0x0C => cpu_fast_set(cpu, bus),
@@ -227,44 +237,64 @@ fn isqrt(v: u32) -> u32 {
     lo as u32
 }
 
+/// Wynik `ArcTan` razem z tym, co BIOS przy okazji zostawia w rejestrach.
+struct Atan {
+    angle: i32,
+    /// `-(tan²)` w 1.14 (trafia do r1).
+    a: i32,
+    /// Wartość wielomianu przed ostatnim mnożeniem (trafia do r3).
+    b: i32,
+}
+
 /// Aproksymacja wielomianowa z oryginalnego BIOS-u (wejście: tan w 1.14).
-fn arctan(i: i32) -> i32 {
+fn arctan(i: i32) -> Atan {
     // Wszystkie mnożenia zawijają się jak 32-bitowe rejestry – wejście spoza
     // zakresu ±0x4000 też daje deterministyczny wynik (jsmolka/Peter Lemon testują takie).
-    let a = -(i.wrapping_mul(i) >> 14);
+    let a = (i.wrapping_mul(i) >> 14).wrapping_neg();
     let mut b = (0xA9i32.wrapping_mul(a) >> 14).wrapping_add(0x390);
     for c in [0x91C, 0xFB6, 0x16AA, 0x2081, 0x3651, 0xA2F9] {
         b = (b.wrapping_mul(a) >> 14).wrapping_add(c);
     }
-    i.wrapping_mul(b) >> 16
+    Atan {
+        angle: i.wrapping_mul(b) >> 16,
+        a,
+        b,
+    }
 }
 
-fn arctan2(x: i32, y: i32) -> i32 {
+/// Kąt wektora (x, y) oraz wartość r1 po wywołaniu (`None` – BIOS jej nie rusza, bo dla
+/// wektorów na osiach nie liczy wielomianu).
+fn arctan2(x: i32, y: i32) -> (i32, Option<i32>) {
     if y == 0 {
-        return if x >= 0 { 0 } else { 0x8000 };
+        return (if x >= 0 { 0 } else { 0x8000 }, None);
     }
     if x == 0 {
-        return if y >= 0 { 0x4000 } else { 0xC000 };
+        return (if y >= 0 { 0x4000 } else { 0xC000 }, None);
     }
-    if y >= 0 {
-        if x >= 0 {
-            if x >= y {
-                return arctan((y << 14) / x);
-            }
-        } else if -x >= y {
-            return arctan((y << 14) / x) + 0x8000;
+    // Ośmiu oktantom odpowiada: baza kąta i to, czy liczymy y/x, czy (z minusem) x/y.
+    let (base, steep) = if y >= 0 {
+        if x >= 0 && x >= y {
+            (0, false)
+        } else if x < 0 && x.wrapping_neg() >= y {
+            (0x8000, false)
+        } else {
+            (0x4000, true)
         }
-        0x4000 - arctan((x << 14) / y)
+    } else if x <= 0 && x.wrapping_neg() > y.wrapping_neg() {
+        (0x8000, false)
+    } else if x > 0 && x >= y.wrapping_neg() {
+        (0x10000, false)
     } else {
-        if x <= 0 {
-            if -x > -y {
-                return arctan((y << 14) / x) + 0x8000;
-            }
-        } else if x >= -y {
-            return arctan((y << 14) / x) + 0x10000;
-        }
-        0xC000 - arctan((x << 14) / y)
-    }
+        (0xC000, true)
+    };
+    let (num, den) = if steep { (x, y) } else { (y, x) };
+    let t = arctan((num << 14).wrapping_div(den));
+    let angle = if steep {
+        base - t.angle
+    } else {
+        base + t.angle
+    };
+    (angle, Some(t.a))
 }
 
 // ---- kopiowanie ----------------------------------------------------------------
@@ -636,12 +666,30 @@ mod tests {
     }
 
     #[test]
+    fn arctan_leaves_intermediate_values_in_r1_and_r3() {
+        // Wartości zmierzone na sprzęcie (mGBA suite: BIOS math).
+        let mut bus = FlatBus::new(0x100);
+        let mut cpu = cpu_with(&[(0, 0x3FFF)]);
+        hle_swi(&mut cpu, &mut bus, 0x09);
+        assert_eq!(
+            (cpu.regs.get(0), cpu.regs.get(1), cpu.regs.get(3)),
+            (0x1FFF, 0xFFFF_C002, 0x8001)
+        );
+        let mut cpu = cpu_with(&[(0, 1), (1, 1)]);
+        hle_swi(&mut cpu, &mut bus, 0x0A);
+        assert_eq!(
+            (cpu.regs.get(0), cpu.regs.get(1), cpu.regs.get(3)),
+            (0x2000, 0xFFFF_C000, 0x170)
+        );
+    }
+
+    #[test]
     fn arctan2_quadrants() {
-        assert_eq!(arctan2(1, 0), 0);
-        assert_eq!(arctan2(0, 1), 0x4000);
-        assert_eq!(arctan2(-1, 0), 0x8000);
-        assert_eq!(arctan2(0, -1), 0xC000);
-        assert!((arctan2(1, 1) - 0x2000).abs() < 0x40);
+        assert_eq!(arctan2(1, 0), (0, None));
+        assert_eq!(arctan2(0, 1), (0x4000, None));
+        assert_eq!(arctan2(-1, 0), (0x8000, None));
+        assert_eq!(arctan2(0, -1), (0xC000, None));
+        assert!((arctan2(1, 1).0 - 0x2000).abs() < 0x40);
     }
 
     #[test]
