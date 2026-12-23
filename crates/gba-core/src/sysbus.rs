@@ -348,7 +348,9 @@ impl SysBus {
     fn irq_inputs_changed(&mut self) {
         let raw = self.ime && self.ie & self.if_ != 0;
         if !(raw && self.irq_raw) {
-            self.irq_age = 0;
+            // Warunek spełniony zapisem CPU (IE/IF/IME) nie przechodzi przez synchronizator,
+            // który opóźnia sygnały ze sprzętu (nba hw-test: irq-delay).
+            self.irq_age = if raw { IRQ_DELAY } else { 0 };
         }
         self.irq_raw = raw;
     }
@@ -1745,10 +1747,29 @@ mod tests {
         b.raise_irq(IRQ_VBLANK);
         b.write16(0x0400_0200, IRQ_VBLANK);
         assert!(!b.irq_pending());
-        b.write16(0x0400_0208, 1);
-        assert!(!b.irq_pending(), "sygnał dociera do CPU z opóźnieniem");
-        b.advance(100);
+        // STR włączający IME: instrukcja po nim zdąży się jeszcze wykonać.
         b.mark_boundary();
+        b.advance(1);
+        b.write16(0x0400_0208, 1);
+        b.mark_boundary();
+        assert!(!b.irq_pending());
+        b.advance(1);
+        b.mark_boundary();
+        assert!(b.irq_pending());
+    }
+
+    #[test]
+    fn hardware_interrupts_reach_the_cpu_later_than_enabled_ones() {
+        let mut b = bus();
+        b.write16(0x0400_0200, IRQ_VBLANK);
+        b.write16(0x0400_0208, 1);
+        b.mark_boundary();
+        b.raise_irq(IRQ_VBLANK); // zgłoszenie ze sprzętu w trakcie instrukcji
+        for cycle in 0..4 {
+            b.advance(1);
+            b.mark_boundary();
+            assert!(!b.irq_pending(), "za wcześnie (cykl {cycle})");
+        }
         b.advance(1);
         b.mark_boundary();
         assert!(b.irq_pending());

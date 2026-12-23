@@ -155,6 +155,15 @@ impl Cpu {
     }
 
     fn enter_irq<B: Bus>(&mut self, bus: &mut B) {
+        // Wejście w przerwanie trwa 2S+1N (ARM7TDMI): zanim potok się przeładuje, CPU pobiera
+        // jeszcze jeden opcod spod starego PC i go porzuca. (SWI ma to „za darmo”, bo pobiera
+        // w ramach własnej instrukcji.)
+        let pc = self.regs.pc();
+        if self.regs.thumb() {
+            bus.fetch16(pc);
+        } else {
+            bus.fetch32(pc);
+        }
         // LR = adres następnej instrukcji + 4 (handler wraca przez SUBS PC, LR, #4).
         let lr = self.next_instruction_addr().wrapping_add(4);
         self.enter_exception(bus, Mode::Irq, VEC_IRQ, lr);
