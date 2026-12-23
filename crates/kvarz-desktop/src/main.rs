@@ -12,6 +12,7 @@ mod input;
 mod keymap;
 mod link;
 mod mic;
+mod patch;
 mod png;
 mod record;
 mod rom;
@@ -34,6 +35,7 @@ USAGE:
     kvarz [rom.gba|rom.zip] [options]     (without a ROM the start screen is shown)
 
 OPTIONS:
+    --patch <file>       apply an IPS/UPS/BPS patch (default: <rom>.bps/.ups/.ips if present)
     --bios <file>        use a real BIOS (default: built-in HLE replacement)
     --skip-intro         with a real BIOS: skip the logo animation
     --scale <1-8>        initial window scale (default 4)
@@ -64,6 +66,7 @@ Full list of shortcuts: Help menu -> Controls.
 
 struct Options {
     rom: Option<PathBuf>,
+    patch: Option<PathBuf>,
     bios: Option<PathBuf>,
     skip_intro: bool,
     scale: u32,
@@ -90,6 +93,7 @@ fn parse_args() -> Result<Options, String> {
     let mut args = std::env::args().skip(1);
     let mut opts = Options {
         rom: None,
+        patch: None,
         bios: None,
         skip_intro: false,
         scale: 4,
@@ -118,6 +122,7 @@ fn parse_args() -> Result<Options, String> {
                 print!("{HELP}");
                 std::process::exit(0);
             }
+            "--patch" => opts.patch = Some(value("--patch")?.into()),
             "--bios" => opts.bios = Some(value("--bios")?.into()),
             "--skip-intro" => opts.skip_intro = true,
             "--scale" => opts.scale = value("--scale")?.parse().map_err(|_| "invalid scale")?,
@@ -257,6 +262,7 @@ fn run_gui(opts: Options) -> Result<(), String> {
     };
     let launch = app::Launch {
         rom: opts.rom,
+        patch: opts.patch,
         bios: opts.bios,
         skip_intro: opts.skip_intro.then_some(true),
         audio: opts.audio,
@@ -288,7 +294,10 @@ fn egui_size(scale: u32) -> [f32; 2] {
 }
 
 fn run_headless(rom_path: &Path, frames: u32, opts: &Options) -> Result<(), String> {
-    let rom = rom::load(rom_path)?;
+    let game = patch::load_game(rom_path, opts.patch.as_deref())?;
+    if let Some(p) = &game.patch {
+        eprintln!("patch applied: {}", p.display());
+    }
     let bios = match &opts.bios {
         Some(p) => Some(rom::load_bios(p).map_err(|e| format!("{}: {e}", p.display()))?),
         None => None,
@@ -303,11 +312,11 @@ fn run_headless(rom_path: &Path, frames: u32, opts: &Options) -> Result<(), Stri
         Err(_) => Vec::new(),
     };
     let machine = emu::Machine {
-        rom,
+        rom: game.rom,
         bios,
         skip_intro: opts.skip_intro,
-        save_path: rom_path.with_extension("sav"),
-        rom_path: rom_path.to_path_buf(),
+        save_path: game.save_base.with_extension("sav"),
+        rom_path: game.save_base,
         cheats,
         script: opts.keys.clone(),
         layers: opts.layers,

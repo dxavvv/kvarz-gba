@@ -23,7 +23,7 @@ use crate::script::Step;
 use crate::theme::{self, ACCENT, ACCENT_DIM, CARD, CARD_HOVER, ERROR, MUTED, VIOLET, WARN};
 use crate::video::{self, Filter};
 use crate::widgets::{self, Icon};
-use crate::{png, rom};
+use crate::{patch, png, rom};
 
 const SLOTS: u32 = 9;
 const TOAST_TIME: Duration = Duration::from_millis(2800);
@@ -41,6 +41,8 @@ const FULL_UV: egui::Rect = egui::Rect {
 #[derive(Default)]
 pub struct Launch {
     pub rom: Option<PathBuf>,
+    /// `--patch`: łatka tylko dla ROM-u z wiersza poleceń.
+    pub patch: Option<PathBuf>,
     pub bios: Option<PathBuf>,
     pub skip_intro: Option<bool>,
     pub audio: bool,
@@ -209,7 +211,7 @@ impl App {
             }
         }
         if let Some(path) = launch.rom {
-            app.open_rom(&cc.egui_ctx, &path);
+            app.open_game(&cc.egui_ctx, &path, launch.patch.as_deref());
         }
         if let Some(port) = launch.link_host {
             app.send(Cmd::LinkHost(port));
@@ -271,13 +273,32 @@ impl App {
     }
 
     fn open_rom(&mut self, ctx: &egui::Context, path: &Path) {
-        let rom = match rom::load(path) {
-            Ok(r) => r,
+        // Otwarta (upuszczona) sama łatka: gramy w ROM o tej samej nazwie z tą właśnie łatką.
+        if patch::is_patch_file(path) {
+            match patch::rom_beside(path) {
+                Some(rom) => self.open_game(ctx, &rom, Some(path)),
+                None => self.show_open_error(
+                    path,
+                    t("No ROM with the same name as this patch was found. Put the patch next to its ROM and give both the same name."),
+                ),
+            }
+        } else {
+            self.open_game(ctx, path, None);
+        }
+    }
+
+    fn show_open_error(&mut self, path: &Path, message: &str) {
+        self.error = Some(format!(
+            "{}\n\n{message}",
+            path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
+        ));
+    }
+
+    fn open_game(&mut self, ctx: &egui::Context, path: &Path, patch_file: Option<&Path>) {
+        let game = match patch::load_game(path, patch_file) {
+            Ok(g) => g,
             Err(e) => {
-                self.error = Some(format!(
-                    "{}\n\n{e}",
-                    path.file_name().and_then(|n| n.to_str()).unwrap_or("file")
-                ));
+                self.show_open_error(path, &e);
                 return;
             }
         };
@@ -310,11 +331,11 @@ impl App {
         // Stara gra musi się zamknąć (i zapisać) przed startem nowej.
         self.emu = None;
         let machine = Machine {
-            rom,
+            rom: game.rom,
             bios,
             skip_intro: self.cfg.skip_intro,
-            save_path: path.with_extension("sav"),
-            rom_path: path.to_path_buf(),
+            save_path: game.save_base.with_extension("sav"),
+            rom_path: game.save_base,
             cheats,
             script: self.launch_script.clone(),
             layers: self.layers,
@@ -338,6 +359,12 @@ impl App {
         self.turbo_latch = false;
         self.refresh_slots(ctx);
         self.toast(tf("Started: {0}", &[&self.rom_name]));
+        if let Some(name) = game.patch.as_ref().and_then(|p| p.file_name()) {
+            self.toast(tf(
+                "Patch applied: {0} (saved separately from the original)",
+                &[&name.to_string_lossy()],
+            ));
+        }
     }
 
     fn close_game(&mut self) {

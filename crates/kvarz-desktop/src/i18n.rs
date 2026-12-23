@@ -322,7 +322,7 @@ mod tests {
     }
 
     /// Pliki źródłowe, w których szukamy wywołań `t("…")` / `tf("…")`.
-    const SOURCES: [&str; 10] = [
+    const SOURCES: [&str; 11] = [
         include_str!("app.rs"),
         include_str!("debug.rs"),
         include_str!("keymap.rs"),
@@ -333,6 +333,7 @@ mod tests {
         include_str!("widgets.rs"),
         include_str!("record.rs"),
         include_str!("main.rs"),
+        include_str!("patch.rs"),
     ];
 
     /// Wyciąga literały z wywołań `t("…")` i `tf("…", …)` (z pominięciem sekcji testów).

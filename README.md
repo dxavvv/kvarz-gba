@@ -46,6 +46,7 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 | 🔗 **Link cable (experimental)** | Two Kvarz instances can be linked over the network (*Tools → Link cable*): Normal 8/32-bit and Multi-Player modes, one frame of added latency. See the limitations below. |
 | 📳 **Rumble** | Games with a rumble cartridge (Drill Dozer, WarioWare: Twisted!) vibrate a gamepad that supports it. |
 | 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. GameShark / Action Replay raw codes. |
+| 🩹 **ROM hacks & translations** | IPS, UPS and BPS patches are applied on the fly — the ROM on disk is never modified ([details](#rom-patches)). |
 | 🌍 **14 languages** | English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski, 日本語, 한국어, Русский and Türkçe — switch any time from *View → Language*, *Settings*, or the start screen; the [website](https://dxavvv.github.io/kvarz-gba/) has the same switcher. |
 | 🖥 **Polished UI** | Start screen with recent games, side panel, fullscreen with a floating HUD, settings, built-in CPU / palette / VRAM-tile / layer inspectors. |
 | 🦀 **Readable code** | Zero `unsafe` in the whole workspace, a platform-independent core, 200+ unit tests, hardware-test integration. |
@@ -105,6 +106,7 @@ Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, 
 
 | Option | Meaning |
 |---|---|
+| `--patch <file>` | apply an IPS / UPS / BPS patch (default `<rom>.bps`, `.ups` or `.ips` if present) |
 | `--bios <file>` | use a real BIOS (default: built-in replacement) |
 | `--skip-intro` | with a real BIOS: skip the logo animation |
 | `--scale 1…8` | initial window scale (default 4) |
@@ -127,6 +129,14 @@ Cheat files: one code per line (`0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 1
 Recordings go to `Videos/Kvarz` as AVI: MJPEG 4:4:4 video upscaled by a whole factor (default ×3 = 720×480) and PCM 48 kHz stereo audio. They run at normal speed only — turbo, pause and rewind pause the recording so picture and sound can't drift. Encoding happens on its own thread and the file is finalised on stop, game close and exit (≈1.9 GB limit, AVI uses 32-bit offsets).
 
 The microphone is **off by default and its input stream isn't even opened** until you arm it. Once armed, your voice is mixed into the recording's audio track only (never into the speakers, so there is no feedback). Sensitivity is adjustable from 0 to 200 % in the settings.
+
+### ROM patches
+
+ROM hacks and fan translations are usually shared as patch files. Give the patch the same name as the ROM and keep the two together — `game.gba` + `game.ups` — then open the ROM as usual (or drop the patch itself on the window). Kvarz patches a copy in memory, so the file on disk stays as it was.
+
+* **IPS, UPS and BPS** are supported. If several exist, BPS wins over UPS, and UPS over IPS.
+* UPS and BPS carry checksums: a patch made for another version of the game is refused with a message, and a ROM that already contains the patch is started as it is. IPS has no checksums, so make sure you have the version its author asks for.
+* A patched game saves to `game.patched.sav` (and `game.patched.ss1`…), so a hack can't overwrite your progress in the original. To carry a save over, copy `game.sav` to `game.patched.sav`.
 
 ### Save files
 
@@ -204,6 +214,7 @@ docs/               architecture notes
 - [ ] Test the link cable with real two-player games
 - [ ] More GPIO devices (solar sensor, gyro), e-Reader
 - [x] No stray console window on Windows
+- [x] ROM patches (IPS, UPS, BPS)
 - [ ] Verified Linux and macOS release builds
 
 ## Contributing
