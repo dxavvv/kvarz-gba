@@ -1278,8 +1278,9 @@ impl SysBus {
                     .gpio_read(off)
                     .unwrap_or_else(|| self.cart.rom_read16(off))
             }
+            // SRAM ma 8-bitową szynę i widzi pełny adres, także nieparzysty.
             0xE | 0xF => {
-                let b = self.cart.backup_read8(a) as u16;
+                let b = self.cart.backup_read8(addr) as u16;
                 b | b << 8
             }
             _ => self.open_bus16(a),

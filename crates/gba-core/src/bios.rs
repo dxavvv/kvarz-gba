@@ -299,45 +299,57 @@ fn arctan2(x: i32, y: i32) -> (i32, Option<i32>) {
 
 // ---- kopiowanie ----------------------------------------------------------------
 
+/// Prawdziwy BIOS nie pozwala się odczytać: `CpuSet`/`CpuFastSet` nic nie robią, gdy początek
+/// lub koniec źródła wypada poniżej 0x02000000 (także w lustrach tego obszaru).
+fn source_rejected(src: u32, bytes: u32) -> bool {
+    src & 0x0E00_0000 == 0 || src.wrapping_add(bytes) & 0x0E00_0000 == 0
+}
+
+// Adresów celowo nie wyrównujemy: BIOS też tego nie robi. Pamięci 16/32-bitowe ignorują młodsze
+// bity same, a SRAM (8-bit) je widzi – różnica jest więc obserwowalna (mGBA suite: Memory).
+
 fn cpu_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     let mut src = cpu.regs.get(0);
     let mut dst = cpu.regs.get(1);
     let ctl = cpu.regs.get(2);
     let count = ctl & 0x1F_FFFF;
     let fill = ctl & (1 << 24) != 0;
-    if ctl & (1 << 26) != 0 {
-        src &= !3;
-        dst &= !3;
-        let fill_val = if fill { bus.read32(src) } else { 0 };
-        for _ in 0..count {
-            let v = if fill { fill_val } else { bus.read32(src) };
+    let size = if ctl & (1 << 26) != 0 { 4 } else { 2 };
+    if source_rejected(src, count.wrapping_mul(size)) {
+        return;
+    }
+    // BIOS czyta półsłowa przez `ldrh`, a ten spod nieparzystego adresu rotuje wynik o 8 bitów.
+    let read = |bus: &mut B, addr: u32| {
+        if size == 4 {
+            bus.read32(addr)
+        } else {
+            u32::from(bus.read16(addr)).rotate_right((addr & 1) * 8)
+        }
+    };
+    let fill_val = if fill { read(bus, src) } else { 0 };
+    for _ in 0..count {
+        let v = if fill { fill_val } else { read(bus, src) };
+        if size == 4 {
             bus.write32(dst, v);
-            if !fill {
-                src = src.wrapping_add(4);
-            }
-            dst = dst.wrapping_add(4);
+        } else {
+            bus.write16(dst, v as u16);
         }
-    } else {
-        src &= !1;
-        dst &= !1;
-        let fill_val = if fill { bus.read16(src) } else { 0 };
-        for _ in 0..count {
-            let v = if fill { fill_val } else { bus.read16(src) };
-            bus.write16(dst, v);
-            if !fill {
-                src = src.wrapping_add(2);
-            }
-            dst = dst.wrapping_add(2);
+        if !fill {
+            src = src.wrapping_add(size);
         }
+        dst = dst.wrapping_add(size);
     }
 }
 
 fn cpu_fast_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
-    let mut src = cpu.regs.get(0) & !3;
-    let mut dst = cpu.regs.get(1) & !3;
+    let mut src = cpu.regs.get(0);
+    let mut dst = cpu.regs.get(1);
     let ctl = cpu.regs.get(2);
     let count = ((ctl & 0x1F_FFFF) + 7) & !7; // zaokrąglane w górę do 8 słów
     let fill = ctl & (1 << 24) != 0;
+    if source_rejected(src, count.wrapping_mul(4)) {
+        return;
+    }
     let fill_val = if fill { bus.read32(src) } else { 0 };
     for _ in 0..count {
         let v = if fill { fill_val } else { bus.read32(src) };
@@ -694,20 +706,33 @@ mod tests {
 
     #[test]
     fn cpu_set_copies_and_fills() {
+        // FlatBus ignoruje starsze bity adresu, więc 0x0200_0000 to ten sam bufor co 0.
+        const SRC: u32 = 0x0200_0000;
         let mut bus = FlatBus::new(0x1000);
         for i in 0..4u32 {
             bus.write32(i * 4, 0x1111_1111 * (i + 1));
         }
-        let mut cpu = cpu_with(&[(0, 0), (1, 0x100), (2, 4 | (1 << 26))]);
+        let mut cpu = cpu_with(&[(0, SRC), (1, 0x100), (2, 4 | (1 << 26))]);
         hle_swi(&mut cpu, &mut bus, 0x0B);
         assert_eq!(bus.read32(0x10C), 0x4444_4444);
 
-        let mut cpu = cpu_with(&[(0, 0), (1, 0x200), (2, 3 | (1 << 24) | (1 << 26))]);
+        let mut cpu = cpu_with(&[(0, SRC), (1, 0x200), (2, 3 | (1 << 24) | (1 << 26))]);
         hle_swi(&mut cpu, &mut bus, 0x0B);
         assert_eq!(
             (bus.read32(0x200), bus.read32(0x208)),
             (0x1111_1111, 0x1111_1111)
         );
+    }
+
+    #[test]
+    fn cpu_set_refuses_to_read_the_bios() {
+        let mut bus = FlatBus::new(0x1000);
+        bus.write32(0, 0xDEAD_BEEF);
+        for swi in [0x0B, 0x0C] {
+            let mut cpu = cpu_with(&[(0, 0), (1, 0x100), (2, 8 | (1 << 26))]);
+            hle_swi(&mut cpu, &mut bus, swi);
+            assert_eq!(bus.read32(0x100), 0, "SWI {swi:#x}");
+        }
     }
 
     #[test]
