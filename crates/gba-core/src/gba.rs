@@ -68,6 +68,7 @@ impl Gba {
     /// Wykonuje jedną instrukcję CPU (lub krok uśpienia) i synchronizuje peryferia.
     pub fn step(&mut self) {
         if self.bus.halted {
+            self.bus.flush_dma(); // śpiący CPU nie dotknie szyny, która by go uruchomiła
             self.bus.sync(); // uśpienie liczymy od aktualnego stanu peryferiów
             if self.bus.wake_pending() {
                 self.bus.halted = false;
@@ -86,17 +87,6 @@ impl Gba {
             }
         }
         self.cpu.step(&mut self.bus);
-        // Pierwsze dwa cykle startu DMA są wewnętrzne i nie zajmują magistrali, więc CPU zdąży w tym
-        // czasie wykonać następne cykle: nie doliczamy ich drugi raz (nba hw-test: bus/128kb-boundary).
-        // Z kodu w ROM-ie wielocyklowy pobór z kartridża koliduje z magistralą DMA, więc tam kredytu nie ma.
-        if std::mem::take(&mut self.bus.dma_ran) {
-            let in_rom = (8..=0xD).contains(&(self.cpu.next_instruction_addr() >> 24));
-            self.bus.dma_credit = if in_rom { 0 } else { 2 };
-        } else if self.bus.dma_credit > 0 {
-            let used = self.bus.dma_credit.min(self.bus.cycles);
-            self.bus.cycles -= used;
-            self.bus.dma_credit -= used;
-        }
         self.bus.sync_if_due();
         self.bus.mark_boundary();
     }
@@ -108,6 +98,7 @@ impl Gba {
         while !self.bus.frame_ready {
             self.step();
         }
+        self.bus.flush_dma(); // między klatkami nic nie czeka (save state tego nie zapisuje)
     }
 
     /// Ustawia kody oszustw (pusta lista je wyłącza).
@@ -234,7 +225,9 @@ impl Gba {
     /// Odczyt bez efektów ubocznych dla narzędzi diagnostycznych.
     pub fn peek32(&mut self, addr: u32) -> u32 {
         let cycles = self.bus.cycles;
+        let armed = std::mem::take(&mut self.bus.dma_armed); // podgląd nie może uruchomić DMA
         let v = self.bus.read32(addr);
+        self.bus.dma_armed = armed;
         self.bus.cycles = cycles;
         v
     }

@@ -13,7 +13,7 @@ use gba_core::gba::key;
 const SECTIONS: [(&str, u32); 13] = [
     ("Memory", 1552),
     ("I/O read", 130),
-    ("Timing", 1420),
+    ("Timing", 1704),
     ("Timer count-up", 526),
     ("Timer IRQ", 69),
     ("Shifter", 140),

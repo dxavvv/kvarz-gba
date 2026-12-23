@@ -23,6 +23,8 @@ const FIFO_A_ADDR: u32 = 0x0400_00A0;
 /// CPU decyduje o wejściu w przerwanie na podstawie stanu z poprzedniej granicy instrukcji,
 /// więc do tej liczby dochodzi jeszcze czas trwania ostatniej instrukcji (zob. `irq_pending`).
 const IRQ_DELAY: u32 = 3;
+/// Ile cykli po włączeniu DMA natychmiastowego szyna należy jeszcze do CPU.
+const DMA_START_DELAY: u64 = 2;
 /// Pojemność bufora prefetch kartridża: 8 półsłów (GBATEK: „Game Pak Prefetch").
 const PREFETCH_CAPACITY: u32 = 8;
 
@@ -101,10 +103,10 @@ pub struct SysBus {
     rom_latch: u32,
     /// Wymuszona seryjność najbliższego dostępu (DMA liczy ją sam).
     seq_override: Option<bool>,
-    /// Cykle, które CPU „odrabia równolegle" z wewnętrznymi cyklami startu DMA (zob. `Gba::step`).
-    pub dma_credit: u32,
-    /// DMA wykonał się w bieżącym kroku CPU – kredyt zacznie działać od następnego.
-    pub dma_ran: bool,
+    /// Kanały w trybie natychmiastowym, które czekają na przejęcie szyny (maska bitów).
+    pub dma_armed: u8,
+    /// Chwila (w cyklach od startu), od której czekający DMA może przejąć szynę.
+    dma_due: u64,
     /// Trwa transfer DMA; wyzwolenia innych kanałów w tym czasie czekają w kolejce.
     in_dma: bool,
     dma_pending: u8,
@@ -165,8 +167,8 @@ impl SysBus {
             last_was_rom: false,
             rom_latch: 0,
             seq_override: None,
-            dma_credit: 0,
-            dma_ran: false,
+            dma_armed: 0,
+            dma_due: 0,
             dma_pending: 0,
             dma_sound_pending: [false; 2],
             irq_age: 0,
@@ -641,6 +643,7 @@ impl SysBus {
         let ctl = self.dma_control(ch);
         if ctl & 0x8000 == 0 {
             self.dma[ch].active = false;
+            self.dma_armed &= !(1 << ch);
             return;
         }
         if self.dma[ch].active {
@@ -663,7 +666,31 @@ impl SysBus {
         ) & dst_mask;
         d.count = count;
         if (ctl >> 12) & 3 == 0 {
-            self.run_dma(ch, false);
+            // DMA rusza dopiero 2 cykle po zapisie; do tego czasu szyna należy do CPU
+            // (mGBA suite: w kodzie z IWRAM kolejna instrukcja zdąży się wykonać).
+            self.dma_armed |= 1 << ch;
+            self.dma_due = self.now + self.cycles as u64 + DMA_START_DELAY;
+        }
+    }
+
+    /// Wołane przed każdym dostępem CPU do szyny: czekający DMA przejmuje ją, gdy minęło opóźnienie.
+    #[inline]
+    fn poll_dma(&mut self) {
+        if self.dma_armed != 0 && !self.in_dma && self.now + self.cycles as u64 >= self.dma_due {
+            self.flush_dma();
+        }
+    }
+
+    /// Uruchamia od razu wszystkie czekające kanały (w kolejności priorytetu).
+    pub fn flush_dma(&mut self) {
+        if self.in_dma {
+            return;
+        }
+        let armed = std::mem::take(&mut self.dma_armed);
+        for ch in 0..4 {
+            if armed >> ch & 1 != 0 && self.dma[ch].active {
+                self.run_dma(ch, false);
+            }
         }
     }
 
@@ -785,9 +812,11 @@ impl SysBus {
         if ch == 3 && (src >> 24 == 0xD || dst >> 24 == 0xD) {
             self.cart.eeprom_dma_hint(count);
         }
-        // Start DMA: 2 cykle wewnętrzne + 1 cykl opóźnienia przed pierwszym odczytem
-        // (nba hw-test: dma/start-delay), a po transferze CPU odzyskuje magistralę po kolejnym cyklu.
-        self.cycles += 3;
+        // Jeden cykl wewnętrzny przed pierwszym odczytem i jeden po ostatnim zapisie (GBATEK:
+        // 2I). Transfery wyzwalane przez PPU/APU doliczają tu jeszcze 2 cykle opóźnienia startu,
+        // które dla transferu natychmiastowego upłynęły już w `poll_dma`.
+        let immediate = !sound && (ctl >> 12) & 3 == 0;
+        self.cycles += if immediate { 1 } else { 3 };
 
         let step = |addr: u32, mode: u16| match mode {
             1 => addr.wrapping_sub(size),
@@ -841,7 +870,6 @@ impl SysBus {
             src = step(src, src_ctl);
             dst = step(dst, dst_mode);
         }
-        self.dma_ran = true;
         self.next_seq = u32::MAX; // pierwszy dostęp CPU po DMA jest nieseryjny
         self.in_dma = false;
         self.cycles += 1;
@@ -1435,24 +1463,28 @@ impl SysBus {
 
 impl Bus for SysBus {
     fn read8(&mut self, addr: u32) -> u8 {
+        self.poll_dma();
         self.sync_before_io(addr);
         self.cycles += self.access_cost(addr, 1);
         self.read8_raw(addr)
     }
 
     fn read16(&mut self, addr: u32) -> u16 {
+        self.poll_dma();
         self.sync_before_io(addr);
         self.cycles += self.access_cost(addr, 2);
         self.read16_raw(addr)
     }
 
     fn read32(&mut self, addr: u32) -> u32 {
+        self.poll_dma();
         self.sync_before_io(addr);
         self.cycles += self.access_cost(addr, 4);
         self.read32_raw(addr)
     }
 
     fn write8(&mut self, addr: u32, value: u8) {
+        self.poll_dma();
         self.cycles += self.access_cost(addr, 1);
         self.sync_before_io(addr);
         self.sync_before_video_write(addr);
@@ -1460,6 +1492,7 @@ impl Bus for SysBus {
     }
 
     fn write16(&mut self, addr: u32, value: u16) {
+        self.poll_dma();
         self.cycles += self.access_cost(addr, 2);
         self.sync_before_io(addr);
         self.sync_before_video_write(addr);
@@ -1467,6 +1500,7 @@ impl Bus for SysBus {
     }
 
     fn write32(&mut self, addr: u32, value: u32) {
+        self.poll_dma();
         self.cycles += self.access_cost(addr, 4);
         self.sync_before_io(addr);
         self.sync_before_video_write(addr);
@@ -1474,6 +1508,7 @@ impl Bus for SysBus {
     }
 
     fn fetch16(&mut self, addr: u32) -> u16 {
+        self.poll_dma();
         self.pc_in_bios = addr < 0x4000;
         let v = if self.waitcnt & 0x4000 != 0 && (8..=0xD).contains(&(addr >> 24)) {
             self.cycles += self.fetch_cost(addr, 2);
@@ -1492,6 +1527,7 @@ impl Bus for SysBus {
     }
 
     fn fetch32(&mut self, addr: u32) -> u32 {
+        self.poll_dma();
         self.pc_in_bios = addr < 0x4000;
         let v = if self.waitcnt & 0x4000 != 0 && (8..=0xD).contains(&(addr >> 24)) {
             self.cycles += self.fetch_cost(addr, 4);
@@ -1524,6 +1560,16 @@ impl Bus for SysBus {
     }
 
     fn idle(&mut self, cycles: u32) {
+        // W cyklach wewnętrznych CPU nie potrzebuje szyny: czekający DMA może ją przejąć w ich
+        // trakcie, a reszta tych cykli upływa równolegle z transferem.
+        if self.dma_armed != 0 && !self.in_dma {
+            let now = self.now + self.cycles as u64;
+            if now + u64::from(cycles) > self.dma_due {
+                self.cycles += self.dma_due.saturating_sub(now) as u32;
+                self.flush_dma();
+                return;
+            }
+        }
         self.cycles += cycles;
         self.prefetch_advance(cycles);
         // „Prefetch Disable Bug” (GBATEK): bez bufora prefetch pobranie opcodu z ROM-u po cyklu
@@ -1573,8 +1619,10 @@ impl Snapshot for SysBus {
         w.u32(self.open_bus);
         w.bool(self.last_was_rom);
         w.u32(self.rom_latch);
-        w.u32(self.dma_credit);
-        w.bool(self.dma_ran);
+        // Dawne pola „kredytu” DMA – zostają w formacie, żeby stare stany nadal się wczytywały.
+        // Czekającego DMA tu nie ma: `run_frame` kończy go przed zapisaniem stanu.
+        w.u32(0);
+        w.bool(false);
         w.bool(self.key_irq);
         w.u32(self.sio_countdown);
         w.u32(self.wake_cost);
@@ -1622,8 +1670,8 @@ impl Snapshot for SysBus {
         self.open_bus = r.u32();
         self.last_was_rom = r.bool();
         self.rom_latch = r.u32();
-        self.dma_credit = r.u32();
-        self.dma_ran = r.bool();
+        let _ = (r.u32(), r.bool()); // dawne pola „kredytu” DMA
+        self.dma_armed = 0;
         self.key_irq = r.bool();
         self.sio_countdown = r.u32();
         self.wake_cost = r.u32();
@@ -1753,7 +1801,8 @@ mod tests {
         b.write16(0x0200_0002, 0x2222);
         b.write32(0x0400_00D4, 0x0200_0000); // DMA3SAD
         b.write32(0x0400_00D8, 0x0200_0100); // DMA3DAD
-        b.write32(0x0400_00DC, 0x8000_0002); // 2 jednostki, enable, natychmiast
+        b.write32(0x0400_00DC, 0x8000_0002);
+        b.idle(2); // 2 jednostki, enable, natychmiast
         assert_eq!(b.read16(0x0200_0100), 0x1111);
         assert_eq!(b.read16(0x0200_0102), 0x2222);
         assert_eq!(
@@ -1986,11 +2035,13 @@ mod tests {
         b.write32(0x0300_0000, 0xDEAD_C0DE);
         b.write32(0x0400_00D4, 0x0300_0000); // DMA3 src
         b.write32(0x0400_00D8, 0x0300_0100); // dst
-        b.write32(0x0400_00DC, 0x8400_0001); // 32-bit, 1 jednostka, enable
+        b.write32(0x0400_00DC, 0x8400_0001);
+        b.idle(2); // 32-bit, 1 jednostka, enable
         assert_eq!(b.read32(0x0300_0100), 0xDEAD_C0DE);
         b.write32(0x0400_00D4, 0x0000_0000); // źródło w BIOS-ie
         b.write32(0x0400_00D8, 0x0300_0200);
         b.write32(0x0400_00DC, 0x8400_0001);
+        b.idle(2);
         assert_eq!(
             b.read32(0x0300_0200),
             0xDEAD_C0DE,
