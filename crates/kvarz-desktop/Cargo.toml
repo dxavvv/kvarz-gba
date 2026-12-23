@@ -26,6 +26,12 @@ eframe = { version = "0.38.0", default-features = false, features = ["glow", "de
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 jpeg-encoder = "0.6"
 
+[target.'cfg(windows)'.dependencies]
+win32console = "0.1.5"
+
+[build-dependencies]
+winresource = "0.1"
+
 [dev-dependencies]
 # Test pokrycia znaków w czcionkach CJK (ta sama wersja, której używa egui).
 skrifa = "0.49"

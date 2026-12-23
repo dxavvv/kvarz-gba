@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+* Accuracy, measured with the mGBA test suite (5267 → 6339 of 7002 checks): write-only I/O bits and serial registers read like the hardware, ROM fetches after internal cycles are non-sequential, immediate DMA starts two cycles late, interrupt entry and serial transfer timing fixed, SRAM unaligned reads, and the built-in BIOS now matches the real one in `ArcTan`/`ArcTan2` side effects and `CpuSet` edge cases.
+* Windows: no stray console window when started by double-click (command-line use is unchanged), the app and its window have their own icon, and crashes leave a `crash.log` with a message box.
 * Interface languages: English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski, 日本語, 한국어, Русский, Türkçe. Switch from *View → Language*, *Settings* or the start screen (or `--lang xx`); the choice is remembered. The website got the same switcher.
 * Link cable over TCP (*Tools → Link cable*, experimental): Normal 8/32-bit and Multi-Player between two Kvarz instances in frame lockstep. The host is the cable's "parent" and the client the "child" (SI/SD terminal bits readable by games). Command line: `--link-host <port>`, `--link-join <addr>`. Also fixes SIOCNT halfword writes being decoded with the previous mode byte.
 * Cartridge rumble (Drill Dozer, WarioWare: Twisted!) drives gamepad force feedback.

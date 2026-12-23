@@ -77,6 +77,12 @@ git clone https://github.com/DenSinH/FuzzARM
 KVARZ_HW_TESTS=./hw-test KVARZ_FUZZARM=./FuzzARM cargo test --release -p gba-core --test hwtest
 ```
 
+The [mGBA test suite](https://github.com/mgba-emu/suite) (MIT) is wired up as a regression guard with a score floor per section. It needs the built ROM (`suite.gba`, available from mGBA's nightly builds):
+
+```
+KVARZ_MGBA_SUITE=./suite.gba cargo test --release -p gba-core --test mgba_suite -- --nocapture
+```
+
 `hw-test` checks exact timing (timers with start delay, IRQ latency, DMA start delay and latch, HALTCNT/POSTFLG behaviour, VRAM mirrors in bitmap modes, PPU register latching); `FuzzARM` runs thousands of generated ARM/Thumb instruction sequences against hardware results. `KVARZ_EXTRA_ROMS=<dir>` runs a smoke test over any ROM collection — handy for checking homebrew you own.
 
 Frontend diagnostics (also used to produce the screenshots on the website): `--headless N --screenshot x.png`, `--keys "120+10=start"`, `--ui-shot file --ui-frames N`, `--open settings,cpu,tiles`, `KVARZ_PACING_LOG=1`.

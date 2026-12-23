@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod avi;
 mod config;
+mod console;
 mod debug;
 mod emu;
 mod i18n;
@@ -200,10 +201,41 @@ fn main() {
         }
         return;
     }
+    if console::relaunch_without_console() {
+        return;
+    }
+    report_crashes();
     if let Err(e) = run_gui(opts) {
         eprintln!("error: {e}");
+        show_error(&e);
         std::process::exit(1);
     }
+}
+
+/// Po dwukliku nie ma terminala, więc awaria byłaby niema: zapisujemy ją do `crash.log` obok
+/// ustawień i pokazujemy okienko.
+fn report_crashes() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let dir = config::Config::dir();
+        let path = dir.join("crash.log");
+        let text = format!("Kvarz {}\n{info}\n", env!("CARGO_PKG_VERSION"));
+        let saved = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, &text));
+        let note = match saved {
+            Ok(()) => format!("\n\nDetails were saved to {}", path.display()),
+            Err(_) => String::new(),
+        };
+        show_error(&format!("Kvarz crashed.\n\n{info}{note}"));
+    }));
+}
+
+fn show_error(message: &str) {
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Kvarz")
+        .set_description(message)
+        .show();
 }
 
 fn run_gui(opts: Options) -> Result<(), String> {
@@ -212,6 +244,12 @@ fn run_gui(opts: Options) -> Result<(), String> {
         .with_title("Kvarz")
         .with_inner_size(size)
         .with_min_inner_size([520.0, 420.0])
+        .with_icon(eframe::egui::IconData {
+            // 64×64 RGBA wygenerowane z logo przez tools/make_icon.py
+            rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
+            width: 64,
+            height: 64,
+        })
         .with_drag_and_drop(true);
     let native = eframe::NativeOptions {
         viewport,
