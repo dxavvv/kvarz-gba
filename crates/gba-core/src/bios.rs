@@ -53,9 +53,17 @@ const SWI_EXIT_CYCLES: u32 = 46;
 /// `Halt`/`Stop` to jeden zapis i `bx lr`, więc powrót po przebudzeniu jest krótszy niż po
 /// funkcjach z pętlami (mGBA suite: SIO timing).
 const HALT_EXIT_CYCLES: u32 = 27;
+/// Powrót z `IntrWait`, skalibrowany tym, jak szybko gra rusza dalej po przebudzeniu
+/// (mGBA suite: timery z preskalerem startują wtedy w tej samej fazie co na sprzęcie).
+const INTR_WAIT_EXIT_CYCLES: u32 = 40;
 
 pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
-    bus.idle(SWI_ENTRY_CYCLES);
+    let intr = matches!(num, 0x04 | 0x05);
+    // `IntrWait` po przerwaniu wykonuje się u nas ponownie, ale na sprzęcie to tylko kolejny
+    // obrót pętli wewnątrz BIOS-u: bez drugiego wejścia przez SWI (mGBA suite: timer count-up).
+    if !(intr && cpu.swi_retry) {
+        bus.idle(SWI_ENTRY_CYCLES);
+    }
     // Po prawdziwym SWI ostatnio pobranym opcodem BIOS-u jest ten spod 0x188+8
     // (`mov r2, #4`); odczyt BIOS-u z gry zwraca właśnie jego (jsmolka bios, test 2).
     bus.set_bios_latch(0xE3A0_2004);
@@ -113,11 +121,14 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
         0x27 => bus.write8(REG_HALTCNT, cpu.regs.get(2) as u8), // CustomHalt
         _ => {} // sterownik dźwięku BIOS-u (0x1A+) i inne rzadkie funkcje: no-op
     }
-    bus.bios_exit_cost(if matches!(num, 0x02 | 0x03) {
-        HALT_EXIT_CYCLES
-    } else {
-        SWI_EXIT_CYCLES
-    });
+    // Czekający `IntrWait` nie wychodzi jeszcze z BIOS-u, więc za wyjście płaci dopiero na końcu.
+    if !(intr && cpu.swi_retry) {
+        bus.bios_exit_cost(match num {
+            0x02 | 0x03 => HALT_EXIT_CYCLES,
+            0x04 | 0x05 => INTR_WAIT_EXIT_CYCLES,
+            _ => SWI_EXIT_CYCLES,
+        });
+    }
     // Prawdziwy BIOS wraca z SWI przez `movs pc, lr`, czyli opróżnia potok i pobiera od nowa
     // dwa opcody z adresu powrotu (to kosztuje, zwłaszcza w ROM-ie).
     if !cpu.flushed {

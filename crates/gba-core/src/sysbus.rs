@@ -23,6 +23,8 @@ const FIFO_A_ADDR: u32 = 0x0400_00A0;
 /// CPU decyduje o wejściu w przerwanie na podstawie stanu z poprzedniej granicy instrukcji,
 /// więc do tej liczby dochodzi jeszcze czas trwania ostatniej instrukcji (zob. `irq_pending`).
 const IRQ_DELAY: u32 = 3;
+/// Dzielniki preskalera timerów (1, 64, 256, 1024) jako przesunięcia.
+const PRESCALER_SHIFT: [u32; 4] = [0, 6, 8, 10];
 /// Ile cykli po włączeniu DMA natychmiastowego szyna należy jeszcze do CPU.
 const DMA_START_DELAY: u64 = 2;
 /// Pojemność bufora prefetch kartridża: 8 półsłów (GBATEK: „Game Pak Prefetch").
@@ -289,10 +291,10 @@ impl SysBus {
             if ctl & 0x80 == 0 || (ctl & 4 != 0 && i > 0) {
                 continue;
             }
-            const SHIFT: [u32; 4] = [0, 6, 8, 10];
             let t = &self.timers[i];
-            let until =
-                (((0x1_0000 - t.counter as u32) << SHIFT[(ctl & 3) as usize]) - t.acc) + t.delay;
+            let until = (((0x1_0000 - t.counter as u32) << PRESCALER_SHIFT[(ctl & 3) as usize])
+                - t.acc)
+                + t.delay;
             n = n.min(until);
         }
         if self.sio_countdown > 0 {
@@ -570,8 +572,7 @@ impl SysBus {
             if ctl & 0x80 == 0 || (ctl & 4 != 0 && i > 0) {
                 continue; // wyłączony albo zliczający przepełnienia poprzedniego
             }
-            const SHIFT: [u32; 4] = [0, 6, 8, 10];
-            let shift = SHIFT[(ctl & 3) as usize];
+            let shift = PRESCALER_SHIFT[(ctl & 3) as usize];
             let t = &mut self.timers[i];
             let burned = t.delay.min(cycles);
             t.delay -= burned;
@@ -625,9 +626,12 @@ impl SysBus {
         let enabled = self.timer_control(i) & 0x80 != 0;
         if enabled && !self.timers[i].enabled {
             self.timers[i].counter = self.timer_reload(i);
-            self.timers[i].acc = 0;
             // Pierwszy tick przychodzi dopiero cykl po zapisie (test timer/start-stop z nba hw-test).
             self.timers[i].delay = 1;
+            // Preskaler to wspólny dzielnik zegara, który biegnie od startu konsoli: timer
+            // włączony w połowie okresu dostaje pierwszy tick wcześniej (mGBA: timer count-up).
+            let mask = (1 << PRESCALER_SHIFT[(self.timer_control(i) & 3) as usize]) - 1;
+            self.timers[i].acc = (self.now + self.cycles as u64 + 1) as u32 & mask;
         }
         self.timers[i].enabled = enabled;
     }
@@ -2077,6 +2081,22 @@ mod tests {
         b.write16(0x0400_0100, 0);
         b.write16(0x0400_0102, 0x0080);
         b.advance(3);
+        assert_eq!(b.read16(0x0400_0100), 2);
+    }
+
+    #[test]
+    fn prescaled_timers_tick_on_a_shared_divider() {
+        let mut b = bus();
+        b.advance(63); // włączony cykl przed granicą podzielnika /64
+        b.write16(0x0400_0102, 0x0081);
+        let enabled_at = b.now;
+        b.advance(64 - (enabled_at % 64) as u32);
+        assert_eq!(
+            b.read16(0x0400_0100),
+            1,
+            "pierwszy tick na granicy, nie po 64"
+        );
+        b.advance(64);
         assert_eq!(b.read16(0x0400_0100), 2);
     }
 

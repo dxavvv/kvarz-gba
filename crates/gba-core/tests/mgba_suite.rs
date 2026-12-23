@@ -14,7 +14,7 @@ const SECTIONS: [(&str, u32); 13] = [
     ("Memory", 1552),
     ("I/O read", 130),
     ("Timing", 1704),
-    ("Timer count-up", 615),
+    ("Timer count-up", 822),
     ("Timer IRQ", 90),
     ("Shifter", 140),
     ("Carry", 93),
