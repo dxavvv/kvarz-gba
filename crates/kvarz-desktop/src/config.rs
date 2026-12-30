@@ -31,6 +31,8 @@ pub struct Config {
     pub record_scale: u32,
     /// Wzmocnienie mikrofonu w nagraniach (0–2, 1 = bez zmian). Mikrofon jest zawsze wyłączony po starcie.
     pub mic_gain: f32,
+    /// Jasność dla czujnika słońca (Boktai), 0..=10.
+    pub light_level: u8,
     pub bios: Option<PathBuf>,
     pub skip_intro: bool,
     /// Przypisanie klawiszy (przyciski GBA i skróty).
@@ -56,6 +58,7 @@ impl Default for Config {
             ambient: true,
             record_scale: 3,
             mic_gain: 1.0,
+            light_level: 5,
             bios: None,
             skip_intro: true,
             keymap: Keymap::default(),
@@ -120,6 +123,9 @@ impl Config {
                 "record_scale" => c.record_scale = value.parse().unwrap_or(3u32).clamp(1, 6),
                 "volume" => c.volume = value.parse().unwrap_or(1.0f32).clamp(0.0, 1.5),
                 "turbo_speed" => c.turbo_speed = value.parse().unwrap_or(4u32).min(16),
+                "light_level" => {
+                    c.light_level = value.parse().unwrap_or(5u8).min(gba_core::gpio::MAX_LIGHT);
+                }
                 "bios" if !value.is_empty() => c.bios = Some(PathBuf::from(value)),
                 "language" => c.language = Lang::from_code(value).unwrap_or_default(),
                 _ => {
@@ -160,6 +166,7 @@ impl Config {
             self.record_scale,
             self.mic_gain
         );
+        out += &format!("light_level={}\n", self.light_level);
         if let Some(bios) = &self.bios {
             out += &format!("bios={}\n", bios.display());
         }
@@ -187,6 +194,7 @@ mod tests {
         let mut c = Config {
             volume: 0.5,
             turbo_speed: 8,
+            light_level: 9,
             integer_scale: true,
             muted: true,
             ambient: false,

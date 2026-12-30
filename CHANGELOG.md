@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+* Cartridge sensors: the gyro of *WarioWare: Twisted!*, the tilt sensor of *Yoshi Topsy-Turvy* / *Koro Koro Puzzle* (`J` `L` `I` `K` or the right stick) and the sunlight sensor of *Boktai* (`[` `]`).
 * Cheats: unencrypted CodeBreaker codes (`82025840 0044`) work next to raw GameShark / Action Replay ones, including conditions, button combinations and series. Encrypted codes are still not supported.
 * Accuracy: the carry flag after multiply instructions now matches real hardware (all 72 multiply tests of mgba-suite pass, up from 52).
 

@@ -119,6 +119,11 @@ impl Gba {
         self.bus.cycles = cycles;
     }
 
+    /// Przechył, obrót i światło dla czujników w kartridżu (żyroskop, Boktai…).
+    pub fn set_sensors(&mut self, sensors: crate::gpio::SensorInput) {
+        self.bus.cart.set_sensors(sensors);
+    }
+
     pub fn set_keys(&mut self, pressed: u16) {
         self.bus.set_keys(pressed);
     }

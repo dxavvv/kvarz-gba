@@ -39,10 +39,17 @@ pub enum Action {
     TurboToggle,
     TurboHold,
     Rewind,
+    // Czujniki w kartridżu (żyroskop, przechyłomierz, światło).
+    TiltLeft,
+    TiltRight,
+    TiltUp,
+    TiltDown,
+    LightDown,
+    LightUp,
 }
 
 impl Action {
-    pub const ALL: [Action; 27] = [
+    pub const ALL: [Action; 33] = [
         Action::Up,
         Action::Down,
         Action::Left,
@@ -70,6 +77,12 @@ impl Action {
         Action::TurboToggle,
         Action::TurboHold,
         Action::Rewind,
+        Action::TiltLeft,
+        Action::TiltRight,
+        Action::TiltUp,
+        Action::TiltDown,
+        Action::LightDown,
+        Action::LightUp,
     ];
 
     /// Pierwsze 10 akcji to przyciski konsoli, reszta to skróty emulatora.
@@ -109,6 +122,12 @@ impl Action {
             Action::TurboToggle => t("Turbo (toggle)"),
             Action::TurboHold => t("Turbo (hold)"),
             Action::Rewind => t("Rewind (hold)"),
+            Action::TiltLeft => t("Tilt / rotate left"),
+            Action::TiltRight => t("Tilt / rotate right"),
+            Action::TiltUp => t("Tilt up"),
+            Action::TiltDown => t("Tilt down"),
+            Action::LightDown => t("Less sunlight"),
+            Action::LightUp => t("More sunlight"),
         }
     }
 
@@ -142,6 +161,12 @@ impl Action {
             Action::TurboToggle => "turbo_toggle",
             Action::TurboHold => "turbo_hold",
             Action::Rewind => "rewind",
+            Action::TiltLeft => "tilt_left",
+            Action::TiltRight => "tilt_right",
+            Action::TiltUp => "tilt_up",
+            Action::TiltDown => "tilt_down",
+            Action::LightDown => "light_down",
+            Action::LightUp => "light_up",
         }
     }
 
@@ -174,6 +199,12 @@ impl Action {
             Action::TurboToggle => Key::Space,
             Action::TurboHold => Key::Tab,
             Action::Rewind => Key::R,
+            Action::TiltLeft => Key::J,
+            Action::TiltRight => Key::L,
+            Action::TiltUp => Key::I,
+            Action::TiltDown => Key::K,
+            Action::LightDown => Key::OpenBracket,
+            Action::LightUp => Key::CloseBracket,
         }
     }
 
@@ -221,6 +252,8 @@ pub fn key_name(k: Key) -> String {
         Key::ArrowLeft => "Left".into(),
         Key::ArrowRight => "Right".into(),
         Key::Escape => "Esc".into(),
+        Key::OpenBracket => "[".into(),
+        Key::CloseBracket => "]".into(),
         other => other.name().to_owned(),
     }
 }

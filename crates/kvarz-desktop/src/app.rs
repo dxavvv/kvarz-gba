@@ -10,6 +10,7 @@ use eframe::egui::{
 };
 use gba_core::cheats;
 use gba_core::gba::RomInfo;
+use gba_core::gpio::MAX_LIGHT;
 use gba_core::ppu::{HEIGHT, WIDTH};
 
 use crate::config::Config;
@@ -535,6 +536,45 @@ impl App {
         });
     }
 
+    /// Gra z czujnikiem w kartridżu: od razu mówimy, czym się go obsługuje.
+    fn sensor_hint(&mut self, info: &RomInfo) {
+        let km = self.cfg.keymap.clone();
+        if info.hardware.gyro || info.hardware.tilt {
+            let keys = [
+                Action::TiltLeft,
+                Action::TiltUp,
+                Action::TiltDown,
+                Action::TiltRight,
+            ]
+            .map(|a| km.name(a))
+            .join(" ");
+            self.toast(tf("Motion sensor: {0} or the right stick", &[&keys]));
+        }
+        if info.hardware.solar {
+            let keys = format!(
+                "{} {}",
+                km.name(Action::LightDown),
+                km.name(Action::LightUp)
+            );
+            self.toast(tf("Light sensor: {0} changes the sunlight", &[&keys]));
+        }
+    }
+
+    fn change_light(&mut self, delta: i8) {
+        let level = self
+            .cfg
+            .light_level
+            .saturating_add_signed(delta)
+            .min(MAX_LIGHT);
+        self.cfg.light_level = level;
+        if let Some(e) = &self.emu {
+            e.shared.light.store(level, Relaxed);
+        }
+        if self.info.as_ref().is_some_and(|i| i.hardware.solar) {
+            self.toast(tf("Sunlight: {0}/10", &[&level]));
+        }
+    }
+
     fn toggle_cheats(&mut self) {
         if let Some(e) = &self.emu {
             let v = !e.shared.cheats_on.load(Relaxed);
@@ -552,7 +592,10 @@ impl App {
         }
         for ev in events {
             match ev {
-                Event::Started(info) => self.info = Some(*info),
+                Event::Started(info) => {
+                    self.sensor_hint(&info);
+                    self.info = Some(*info);
+                }
                 Event::Message(m) => self.toast(m),
                 Event::SlotChanged(n) => {
                     if let Some(e) = &self.emu {
@@ -589,6 +632,8 @@ impl App {
                 };
                 e.shared.speed.store(speed, Relaxed);
                 e.shared.rewinding.store(false, Relaxed);
+                e.shared.tilt_x.store(0, Relaxed);
+                e.shared.tilt_y.store(0, Relaxed);
             }
             return;
         }
@@ -676,6 +721,8 @@ impl App {
             }
             if let Some(e) = &self.emu {
                 e.shared.keys.store(0, Relaxed);
+                e.shared.tilt_x.store(0, Relaxed);
+                e.shared.tilt_y.store(0, Relaxed);
             }
             return;
         }
@@ -692,7 +739,12 @@ impl App {
             Key::Num8,
             Key::Num9,
         ];
-        let (mask, pressed, fixed, turbo_held, rewind_held, ctrl) = ctx.input(|i| {
+        let (mask, pressed, fixed, turbo_held, rewind_held, ctrl, tilt) = ctx.input(|i| {
+            // Dwa przeciwne klawisze naraz się znoszą.
+            let axis = |minus, plus| {
+                let held = |a| i16::from(i.key_down(km.get(a)));
+                (held(plus) - held(minus)) * KEY_TILT
+            };
             let mask = Action::ALL[..Action::CONSOLE_BUTTONS]
                 .iter()
                 .filter(|a| i.key_down(km.get(**a)))
@@ -711,10 +763,16 @@ impl App {
                 i.key_down(km.get(Action::TurboHold)) || i.modifiers.shift,
                 i.key_down(km.get(Action::Rewind)),
                 i.modifiers.command,
+                (
+                    axis(Action::TiltLeft, Action::TiltRight),
+                    axis(Action::TiltUp, Action::TiltDown),
+                ),
             )
         });
         if let Some(e) = &self.emu {
             e.shared.keys.store(mask, Relaxed);
+            e.shared.tilt_x.store(tilt.0, Relaxed);
+            e.shared.tilt_y.store(tilt.1, Relaxed);
             let speed = if turbo_held || self.tab_held || self.turbo_latch {
                 self.cfg.turbo_speed
             } else {
@@ -742,6 +800,8 @@ impl App {
                     Action::ColorCorrection => self.set_color(!self.cfg.color_correction),
                     Action::FrameBlend => self.set_blend(!self.cfg.frame_blend),
                     Action::Cheats => self.toggle_cheats(),
+                    Action::LightDown => self.change_light(-1),
+                    Action::LightUp => self.change_light(1),
                     Action::SidePanel => self.cfg.show_side_panel = !self.cfg.show_side_panel,
                     Action::TurboToggle => {
                         self.turbo_latch = !self.turbo_latch;
@@ -3216,6 +3276,9 @@ fn clip(s: &str, max: usize) -> String {
 
 /// Żaden przycisk nie może przechwycić klawiatury: po kliknięciu egui daje mu fokus, a wtedy
 /// Spacja „klika" go ponownie, a Tab przeskakuje po kontrolkach zamiast włączać turbo. Pola
+/// Wychylenie czujnika od klawisza (z 1000): wyraźne, ale nie maksymalne.
+const KEY_TILT: i16 = 700;
+
 /// tekstowe fokus zachowują, inaczej nie dałoby się w nich pisać.
 fn release_focus_from_buttons(ctx: &egui::Context) {
     if let Some(id) = ctx.memory(|m| m.focused())

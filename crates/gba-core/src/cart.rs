@@ -1,5 +1,6 @@
 //! Kartridż: ROM, pamięć zapisu (SRAM, Flash 64/128 KiB, EEPROM 512 B/8 KiB) i opcjonalny RTC.
 
+use crate::gpio::{Hardware, Port, SensorInput, Tilt};
 use crate::rtc::{Clock, Rtc};
 use crate::savefile::{self, SaveFormat};
 use crate::state::{Snapshot, StateReader, StateWriter};
@@ -39,55 +40,15 @@ pub struct Cartridge {
     dirty: bool,
     /// Zegarem kartridża (GPIO) – tylko gry z biblioteką `SIIRTC_V` (Pokémon R/S/E, Boktai…).
     rtc: Option<Rtc>,
-    /// Silnik wibracji w kartridżu (Drill Dozer, WarioWare: Twisted!) – port GPIO bez RTC.
-    rumble: Option<Rumble>,
+    /// Wibracje, żyroskop i czujnik słońca na porcie GPIO.
+    port: Option<Port>,
+    tilt: Option<Tilt>,
+    hardware: Hardware,
+    /// Co gracz „robi” z kartridżem (przechył, światło).
+    sensors: SensorInput,
     rom_crc: u32,
     /// ROM nie miał znacznika SDK z typem pamięci – typ może zostać odgadnięty z pliku zapisu.
     kind_guessable: bool,
-}
-
-/// Kody gier (bajty 0xAC..0xAE nagłówka) z wibracją w kartridżu: Drill Dozer („V49”)
-/// i WarioWare: Twisted! („RZW”). Silnik jest podłączony do bitu 3 portu GPIO.
-fn has_rumble(rom: &[u8]) -> bool {
-    matches!(rom.get(0xAC..0xAF), Some(b"V49" | b"RZW"))
-}
-
-/// Port GPIO kartridża z silnikiem wibracji (GBATEK „GBA Cartridge Header” / port GPIO 0x80000C4):
-/// 0xC4 = dane, 0xC6 = kierunek (1 = wyjście), 0xC8 = odczyt włączony. Silnik: bit 3.
-#[derive(Default)]
-struct Rumble {
-    data: u8,
-    dir: u8,
-    readable: bool,
-}
-
-impl Rumble {
-    const MOTOR: u8 = 8;
-
-    fn write(&mut self, offset: u32, value: u16) {
-        match offset {
-            0xC4 => self.data = (value & 0xF) as u8,
-            0xC6 => self.dir = (value & 0xF) as u8,
-            0xC8 => self.readable = value & 1 != 0,
-            _ => {}
-        }
-    }
-
-    fn read(&self, offset: u32) -> Option<u16> {
-        if !self.readable {
-            return None;
-        }
-        match offset {
-            0xC4 => Some(u16::from(self.data)),
-            0xC6 => Some(u16::from(self.dir)),
-            0xC8 => Some(1),
-            _ => None,
-        }
-    }
-
-    fn motor(&self) -> bool {
-        self.dir & Self::MOTOR != 0 && self.data & Self::MOTOR != 0
-    }
 }
 
 /// Co ustalono przy wczytywaniu pliku zapisu (do pokazania użytkownikowi).
@@ -110,6 +71,7 @@ pub struct RomInfo {
     pub size: usize,
     pub save: SaveKind,
     pub has_rtc: bool,
+    pub hardware: Hardware,
     /// Czy suma kontrolna nagłówka (0xBD) się zgadza.
     pub header_ok: bool,
 }
@@ -132,13 +94,16 @@ impl Cartridge {
         let backup = Self::backup_for(kind);
         let has_rtc = rom.windows(8).any(|w| w == b"SIIRTC_V");
         let rom_crc = crate::state::crc32(&rom);
-        let rumble = has_rumble(&rom).then(Rumble::default);
+        let hardware = Hardware::detect(&rom);
         Self {
             rom,
             backup,
             dirty: false,
             rtc: has_rtc.then(Rtc::new),
-            rumble,
+            port: hardware.uses_gpio().then(|| Port::new(hardware)),
+            tilt: hardware.tilt.then(Tilt::new),
+            hardware,
+            sensors: SensorInput::default(),
             rom_crc,
             kind_guessable: false,
         }
@@ -192,17 +157,23 @@ impl Cartridge {
             size: self.rom.len(),
             save: self.save_kind(),
             has_rtc: self.has_rtc(),
+            hardware: self.hardware,
             header_ok,
         }
     }
 
     /// Czy silnik wibracji kartridża jest teraz włączony (grę z wibracją rozpoznaje po kodzie w nagłówku).
     pub fn rumble_active(&self) -> bool {
-        self.rumble.as_ref().is_some_and(Rumble::motor)
+        self.port.as_ref().is_some_and(Port::motor)
     }
 
     pub fn has_rumble(&self) -> bool {
-        self.rumble.is_some()
+        self.hardware.rumble
+    }
+
+    /// Przechył, obrót i światło dla czujników w kartridżu.
+    pub fn set_sensors(&mut self, sensors: SensorInput) {
+        self.sensors = sensors;
     }
 
     pub fn has_rtc(&self) -> bool {
@@ -218,17 +189,25 @@ impl Cartridge {
 
     /// Odczyt portu GPIO spod `offset` (0xC4..=0xC9 w ROM-ie); `None` = zwykły odczyt ROM-u.
     pub fn gpio_read(&self, offset: u32) -> Option<u16> {
-        if let Some(r) = &self.rumble {
-            return r.read(offset);
+        let Some(rtc) = &self.rtc else {
+            return self.port.as_ref()?.read(offset);
+        };
+        if !(0xC4..=0xC9).contains(&offset) || !rtc.readable() {
+            return None;
         }
-        let rtc = self.rtc.as_ref()?;
-        ((0xC4..=0xC9).contains(&offset) && rtc.readable()).then(|| rtc.read(offset))
+        let mut value = rtc.read(offset);
+        // Boktai: obok zegara na tym samym porcie siedzi czujnik słońca.
+        if let Some(port) = &self.port
+            && offset & !1 == 0xC4
+        {
+            value |= u16::from(port.inputs());
+        }
+        Some(value)
     }
 
     pub fn gpio_write(&mut self, offset: u32, value: u16) {
-        if let Some(r) = &mut self.rumble {
-            r.write(offset, value);
-            return;
+        if let Some(port) = &mut self.port {
+            port.write(offset, value, &self.sensors);
         }
         if let Some(rtc) = &mut self.rtc
             && (0xC4..=0xC9).contains(&offset)
@@ -321,6 +300,9 @@ impl Cartridge {
     // ---- backup (SRAM/Flash, szyna 8-bitowa 0x0E000000) -----------------------
 
     pub fn backup_read8(&mut self, addr: u32) -> u8 {
+        if let Some(value) = self.tilt.as_ref().and_then(|t| t.read(addr & 0xFFFF)) {
+            return value;
+        }
         match &mut self.backup {
             Backup::Sram(d) => d[(addr & 0x7FFF) as usize],
             Backup::Flash(f) => f.read(addr & 0xFFFF),
@@ -329,6 +311,9 @@ impl Cartridge {
     }
 
     pub fn backup_write8(&mut self, addr: u32, value: u8) {
+        if let Some(tilt) = &mut self.tilt {
+            tilt.write(addr & 0xFFFF, value, &self.sensors);
+        }
         match &mut self.backup {
             Backup::Sram(d) => {
                 let i = (addr & 0x7FFF) as usize;
@@ -704,6 +689,59 @@ mod tests {
         cart.gpio_write(0xC8, 1);
         cart.gpio_write(0xC4, 8);
         assert_eq!(cart.gpio_read(0xC4), Some(8));
+    }
+
+    fn rom_with(code: &[u8; 4], marker: &[u8]) -> Vec<u8> {
+        let mut rom = vec![0; 0x400];
+        rom[0xAC..0xB0].copy_from_slice(code);
+        rom[0x200..0x200 + marker.len()].copy_from_slice(marker);
+        rom
+    }
+
+    #[test]
+    fn boktai_reads_the_solar_flag_next_to_the_clock() {
+        let mut cart = Cartridge::new(rom_with(b"U3IE", b"SIIRTC_V001"));
+        assert!(cart.has_rtc() && cart.info().hardware.solar);
+        cart.set_sensors(SensorInput {
+            light: crate::gpio::MAX_LIGHT,
+            ..SensorInput::default()
+        });
+        cart.gpio_write(0xC8, 1);
+        cart.gpio_write(0xC6, 7);
+        cart.gpio_write(0xC4, 2);
+        cart.gpio_write(0xC4, 0);
+        let mut level = 0;
+        while cart.gpio_read(0xC4).unwrap() & 8 == 0 && level < 0x100 {
+            cart.gpio_write(0xC4, 1);
+            cart.gpio_write(0xC4, 0);
+            level += 1;
+        }
+        assert_eq!(level, 0x50);
+    }
+
+    #[test]
+    fn tilt_sensor_sits_next_to_the_eeprom() {
+        let mut cart = Cartridge::new(rom_with(b"KYGE", b"EEPROM_V122"));
+        assert!(cart.has_eeprom());
+        cart.set_sensors(SensorInput {
+            tilt_x: -1000,
+            ..SensorInput::default()
+        });
+        cart.backup_write8(0x0E00_8000, 0x55);
+        cart.backup_write8(0x0E00_8100, 0xAA);
+        assert_eq!(cart.backup_read8(0x0E00_8200), 0xC0);
+        assert_eq!(cart.backup_read8(0x0E00_8300), 0x82);
+        assert_eq!(cart.backup_read8(0x0E00_0000), 0xFF, "reszta bez zmian");
+        assert!(!cart.take_dirty(), "czujnik nie brudzi zapisu gry");
+    }
+
+    #[test]
+    fn games_without_sensors_keep_plain_sram_at_those_addresses() {
+        let mut cart = Cartridge::new(rom_with(b"AXXE", b"SRAM_V113"));
+        cart.backup_write8(0x0E00_0200, 0x12);
+        cart.backup_write8(0x0E00_8200, 0x34);
+        assert_eq!(cart.backup_read8(0x0E00_0200), 0x34, "lustro SRAM");
+        assert_eq!(cart.gpio_read(0xC4), None);
     }
 
     #[test]

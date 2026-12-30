@@ -4,7 +4,9 @@
 //! oraz kolejkę poleceń [`Cmd`]; wątek odpowiada zdarzeniami [`Event`].
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicBool, AtomicI16, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering::Relaxed,
+};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -13,6 +15,7 @@ use std::time::{Duration, Instant};
 use gba_core::Gba;
 use gba_core::cheats::Cheat;
 use gba_core::gba::RomInfo;
+use gba_core::gpio::SensorInput;
 use gba_core::ppu::{HEIGHT, WIDTH};
 use gba_core::rtc::RtcTime;
 use gba_core::state::Rewind;
@@ -179,6 +182,10 @@ pub fn local_time() -> RtcTime {
 /// Stan współdzielony z interfejsem.
 pub struct Shared {
     pub keys: AtomicU16,
+    /// Przechył z klawiatury (-1000..=1000) i jasność dla czujników w kartridżu.
+    pub tilt_x: AtomicI16,
+    pub tilt_y: AtomicI16,
+    pub light: AtomicU8,
     pub paused: AtomicBool,
     /// 1 = normalna prędkość, więcej = turbo.
     pub speed: AtomicU32,
@@ -299,6 +306,9 @@ impl EmuHandle {
     ) -> Self {
         let shared = Arc::new(Shared {
             keys: AtomicU16::new(0),
+            tilt_x: AtomicI16::new(0),
+            tilt_y: AtomicI16::new(0),
+            light: AtomicU8::new(initial.light_level),
             paused: AtomicBool::new(false),
             speed: AtomicU32::new(1),
             rewinding: AtomicBool::new(false),
@@ -651,6 +661,16 @@ fn emulation_loop(
             }
         } else if !paused || step_once {
             let pads_keys = sh.pad_map.lock().map_or(0, |m| pads.read(&m));
+            // Klawiatura ma pierwszeństwo przed gałką.
+            let (stick_x, stick_y) = pads.tilt();
+            let pick = |keys: i16, stick: i16| if keys != 0 { keys } else { stick };
+            let tilt_x = pick(sh.tilt_x.load(Relaxed), stick_x);
+            gba.set_sensors(SensorInput {
+                rotation: tilt_x,
+                tilt_x,
+                tilt_y: pick(sh.tilt_y.load(Relaxed), stick_y),
+                light: sh.light.load(Relaxed),
+            });
             gba.set_keys(
                 sh.keys.load(Relaxed)
                     | pads_keys

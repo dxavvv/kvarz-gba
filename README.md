@@ -45,6 +45,7 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 | ⌨ **Remappable keys** | Every console button and shortcut can be rebound; clashes are swapped automatically. Gamepads work out of the box and their buttons can be remapped too. |
 | 🔗 **Link cable (experimental)** | Two Kvarz instances can be linked over the network (*Tools → Link cable*): Normal 8/32-bit and Multi-Player modes, one frame of added latency. See the limitations below. |
 | 📳 **Rumble** | Games with a rumble cartridge (Drill Dozer, WarioWare: Twisted!) vibrate a gamepad that supports it. |
+| 🌀 **Cartridge sensors** | The gyro of WarioWare: Twisted!, the tilt sensor of Yoshi Topsy-Turvy and Koro Koro Puzzle (keys `J` `L` `I` `K` or the right stick) and the sunlight sensor of Boktai (`[` `]`). Built from the documented hardware protocol; not yet tried with the games themselves. |
 | 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. CodeBreaker and raw GameShark / Action Replay codes, typed or pasted in *Tools → Cheat codes*. |
 | ▶ **Continue where you left off** | Closing a game keeps your exact spot; the start screen shows its last picture with a *Continue* button. It disappears if the game has a newer save, so it can't roll back your progress. |
 | 🩹 **ROM hacks & translations** | IPS, UPS and BPS patches are applied on the fly — the ROM on disk is never modified ([details](#rom-patches)). |
@@ -94,7 +95,9 @@ Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, 
 | `F5` / `F9`, `1`–`9` | save / load state, choose slot |
 | `F3` | cheats on / off |
 | `C` / `B` | LCD colour correction / frame blending |
-| `-` `=` / `M` | volume / mute |
+| `M` | mute |
+| `J` `L` `I` `K` | tilt / rotate (cartridges with a motion sensor) |
+| `[` `]` | less / more sunlight (Boktai) |
 | `F12` | screenshot |
 | `F8` | start / stop recording |
 | `F7` | microphone on / muted (affects recordings only) |
@@ -175,13 +178,13 @@ Kvarz is tested against community suites and real-hardware measurements:
 * [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests): ARM, Thumb, memory, NES-style, save (SRAM/Flash/EEPROM) and BIOS tests all report *All tests passed*.
 * [DenSinH/FuzzARM](https://github.com/DenSinH/FuzzARM): thousands of generated ARM/Thumb sequences match hardware.
 * [nba-emu/hw-test](https://github.com/nba-emu/hw-test): timers, IRQ and DMA latency, DMA latch and burst behaviour, VRAM mirrors, PPU register latching. A few of the hardest cycle-exact cases (e.g. `haltcnt` ROM timing, off by a couple of cycles) still differ.
-* [mgba-emu/suite](https://github.com/mgba-emu/suite): **6546 of 7002** checks pass. Memory, I/O reads, timer IRQs, shifter, carry, BIOS math, DMA and serial registers/timing are complete; what's left is mostly cycle counts with the cartridge prefetch buffer and inside BIOS calls (timing 1704/2020), cascaded timers (822/936), the carry flag after long multiplies (52/72) and a few edge cases (6/12). The visual video tests are not scored.
+* [mgba-emu/suite](https://github.com/mgba-emu/suite): **6566 of 7002** checks pass. Memory, I/O reads, timer IRQs, shifter, carry, multiplication (including its carry flag), BIOS math, DMA and serial registers/timing are complete; what's left is mostly cycle counts with the cartridge prefetch buffer and inside BIOS calls (timing 1704/2020), cascaded timers (822/936) and a few edge cases (6/12). The visual video tests are not scored.
 
 Known limitations:
 
 * Link cable: implemented as a frame-lockstep TCP link (2 players; Normal 8/32-bit and Multi-Player, no UART / JOY BUS, no multiboot from another console's ROM). The reply arrives about one frame late, so games with tight serial timing may fail to connect. Verified with unit tests, an end-to-end test that runs two cores with small ARM programs over a real TCP socket, and two real app instances (`--link-host <port>` / `--link-join <addr>` start a link from the command line) — but not with commercial two-player games yet. Hosting opens a TCP port, so use it with people you trust.
 * BIOS is HLE (a real one can be supplied). Its sound-driver SWIs (0x1A–0x1E, 0x20+) are not implemented — nearly all games ship their own driver (m4a/MP2K) and don't need them. SWI cycle costs are tuned to `CpuSet`, so demos that time *other* BIOS functions will see slightly different numbers.
-* GPIO devices: RTC and cartridge rumble (rumble is not tested on a real gamepad). No Boktai solar sensor, no gyro (WarioWare: Twisted! plays without tilt), no e-Reader or other cartridge accessories.
+* Cartridge hardware: RTC, rumble, gyro, tilt and solar sensor. Rumble and the sensors are tested against the documented protocol only, not with a real gamepad or the games. No e-Reader or other cartridge accessories.
 * Sprites are rendered from the current OAM/VRAM state (hardware fetches them a line earlier); windows are range compares rather than the hardware's state machine.
 * Translations were written without native review — corrections are welcome. Source comments are in Polish (they cite the relevant GBATEK sections).
 * The left stick always acts as the D-pad (it can't be rebound).
@@ -217,7 +220,8 @@ docs/               architecture notes
 - [x] Link cable (SIO) over the network (experimental)
 - [x] Rumble, display filters
 - [ ] Test the link cable with real two-player games
-- [ ] More GPIO devices (solar sensor, gyro), e-Reader
+- [x] Cartridge sensors (gyro, tilt, sunlight)
+- [ ] e-Reader
 - [x] No stray console window on Windows
 - [x] ROM patches (IPS, UPS, BPS)
 - [x] Continue where you left off

@@ -223,6 +223,17 @@ impl PadMap {
 
 /// Martwa strefa gałki analogowej.
 const STICK_DEADZONE: f32 = 0.5;
+/// Martwa strefa prawej gałki (czujniki ruchu): tu liczy się też małe wychylenie.
+const TILT_DEADZONE: f32 = 0.12;
+
+/// Wychylenie gałki jako wartość czujnika w tysięcznych.
+fn tilt_amount(v: f32) -> i16 {
+    if v.abs() < TILT_DEADZONE {
+        0
+    } else {
+        (v.clamp(-1.0, 1.0) * 1000.0) as i16
+    }
+}
 
 pub struct Pads {
     gilrs: Option<Gilrs>,
@@ -315,6 +326,25 @@ impl Pads {
             .as_ref()
             .map(|g| g.gamepads().map(|(_, p)| p.name().to_owned()).collect())
             .unwrap_or_default()
+    }
+
+    /// Przechył z prawej gałki (w prawo i w dół dodatnie) – największe wychylenie z padów.
+    pub fn tilt(&self) -> (i16, i16) {
+        let mut out = (0i16, 0i16);
+        if let Some(g) = &self.gilrs {
+            for (_, pad) in g.gamepads() {
+                let x = tilt_amount(pad.value(Axis::RightStickX));
+                // W gilrs góra jest dodatnia, w czujniku – dół.
+                let y = tilt_amount(-pad.value(Axis::RightStickY));
+                if x.unsigned_abs() > out.0.unsigned_abs() {
+                    out.0 = x;
+                }
+                if y.unsigned_abs() > out.1.unsigned_abs() {
+                    out.1 = y;
+                }
+            }
+        }
+        out
     }
 
     /// Łączny stan wszystkich podłączonych kontrolerów (po `poll`).
