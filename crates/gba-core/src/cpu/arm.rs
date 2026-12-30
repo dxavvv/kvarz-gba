@@ -205,7 +205,7 @@ impl Cpu {
     // ---- mnożenia ----------------------------------------------------------
 
     /// Liczba cykli wewnętrznych mnożenia zależna od „szerokości" mnożnika Rs.
-    pub(super) fn mul_cycles(rs: u32, signed: bool) -> u32 {
+    pub(crate) fn mul_cycles(rs: u32, signed: bool) -> u32 {
         let top = |mask: u32| rs & mask == 0 || (signed && rs & mask == mask);
         if top(0xFFFF_FF00) {
             1

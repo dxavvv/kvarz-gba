@@ -95,6 +95,7 @@ fn haltcnt_semantics() {
             "HALTCNT CPUSET:",
             "POSTFLG",
             "HALTCNT TIME IWRAM",
+            "HALTCNT TIME ROM",
         ],
     );
 }

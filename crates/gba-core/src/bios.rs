@@ -47,8 +47,10 @@ pub fn stub_bios() -> Vec<u8> {
 /// Punkt wejścia HLE: wywoływany przez CPU zamiast wyjątku SWI.
 /// Przybliżony koszt (cykle) wejścia do prawdziwego BIOS-u przez SWI i wyjścia z niego: skok do
 /// wektora, dispatcher, tablica funkcji, prolog – oraz epilog i powrót. Wartości dobrane tak,
-/// by `CpuSet` do HALTCNT miał te same czasy co na sprzęcie (nba hw-test: haltcnt).
-const SWI_ENTRY_CYCLES: u32 = 59;
+/// by `CpuSet` do HALTCNT miał te same czasy co na sprzęcie (nba hw-test: haltcnt, z ROM-u i z IWRAM).
+/// Do wejścia dochodzi jeszcze odczyt numeru funkcji z kodu wywołującego, którego czas zależy
+/// od tego, gdzie ten kod leży (przy wywołaniu z ROM-u to zwykle 5 cykli).
+const SWI_ENTRY_CYCLES: u32 = 58;
 const SWI_EXIT_CYCLES: u32 = 46;
 /// `Halt`/`Stop` to jeden zapis i `bx lr`, więc powrót po przebudzeniu jest krótszy niż po
 /// funkcjach z pętlami (mGBA suite: SIO timing).
@@ -57,12 +59,45 @@ const HALT_EXIT_CYCLES: u32 = 27;
 /// (mGBA suite: timery z preskalerem startują wtedy w tej samej fazie co na sprzęcie).
 const INTR_WAIT_EXIT_CYCLES: u32 = 40;
 
+/// Stała część kosztu funkcji matematycznych (wejście i wyjście razem); reszta zależy od
+/// argumentów (mGBA suite: timing, BIOS Division/Sqrt/ArcTan). Bez odczytu numeru funkcji,
+/// jak w `SWI_ENTRY_CYCLES`.
+const MATH_SWI_CYCLES: u32 = 42;
+
+/// Cykle spędzone w `Div`, `Sqrt`, `ArcTan` i `ArcTan2` poza wejściem i wyjściem; `None` dla
+/// pozostałych funkcji. Model czasów za mGBA (`src/gba/bios.c`).
+fn math_cycles(num: u8, r0: u32, r1: u32) -> Option<u32> {
+    match num {
+        0x06 => Some(div_cycles(r0 as i32, r1 as i32)),
+        0x07 => Some(div_cycles(r1 as i32, r0 as i32)),
+        0x08 => Some(bios_sqrt(r0).1),
+        0x09 => Some(arctan(r0 as i32).cycles),
+        // Na osiach BIOS nie liczy wielomianu.
+        0x0A => Some(arctan2(r0 as i32, r1 as i32).1.map_or(11, |t| t.cycles)),
+        _ => None,
+    }
+}
+
 pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
     let intr = matches!(num, 0x04 | 0x05);
     // `IntrWait` po przerwaniu wykonuje się u nas ponownie, ale na sprzęcie to tylko kolejny
     // obrót pętli wewnątrz BIOS-u: bez drugiego wejścia przez SWI (mGBA suite: timer count-up).
+    // Przed wykonaniem funkcji, bo ta nadpisuje rejestry z argumentami.
+    let math = math_cycles(num, cpu.regs.get(0), cpu.regs.get(1));
     if !(intr && cpu.swi_retry) {
-        bus.idle(SWI_ENTRY_CYCLES);
+        // Dispatcher BIOS-u czyta numer funkcji spod `lr - 2`, czyli z instrukcji SWI.
+        let number_addr = cpu
+            .next_instruction_addr()
+            .wrapping_add(if cpu.regs.thumb() { 0 } else { 2 });
+        bus.read8(number_addr);
+        match math {
+            // Osobno, żeby czekający DMA ruszył na początku, a nie zjadł długiego liczenia.
+            Some(cycles) => {
+                bus.idle(MATH_SWI_CYCLES);
+                bus.idle(cycles);
+            }
+            None => bus.idle(SWI_ENTRY_CYCLES),
+        }
     }
     // Po prawdziwym SWI ostatnio pobranym opcodem BIOS-u jest ten spod 0x188+8
     // (`mov r2, #4`); odczyt BIOS-u z gry zwraca właśnie jego (jsmolka bios, test 2).
@@ -76,7 +111,7 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
         0x05 => intr_wait(cpu, bus, true, 1),
         0x06 => div(cpu, cpu.regs.get(0) as i32, cpu.regs.get(1) as i32),
         0x07 => div(cpu, cpu.regs.get(1) as i32, cpu.regs.get(0) as i32),
-        0x08 => cpu.regs.set(0, isqrt(cpu.regs.get(0))),
+        0x08 => cpu.regs.set(0, bios_sqrt(cpu.regs.get(0)).0),
         0x09 => {
             // Prawdziwy BIOS zostawia w r1 i r3 wartości pośrednie wielomianu.
             let t = arctan(cpu.regs.get(0) as i32);
@@ -85,10 +120,10 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
             cpu.regs.set(3, t.b as u32);
         }
         0x0A => {
-            let (angle, a) = arctan2(cpu.regs.get(0) as i32, cpu.regs.get(1) as i32);
+            let (angle, t) = arctan2(cpu.regs.get(0) as i32, cpu.regs.get(1) as i32);
             cpu.regs.set(0, angle as u16 as u32);
-            if let Some(a) = a {
-                cpu.regs.set(1, a as u32);
+            if let Some(t) = t {
+                cpu.regs.set(1, t.a as u32);
             }
             cpu.regs.set(3, 0x170); // stała z prawdziwego BIOS-u
         }
@@ -126,6 +161,7 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
         bus.bios_exit_cost(match num {
             0x02 | 0x03 => HALT_EXIT_CYCLES,
             0x04 | 0x05 => INTR_WAIT_EXIT_CYCLES,
+            _ if math.is_some() => 0, // policzone w całości na wejściu
             _ => SWI_EXIT_CYCLES,
         });
     }
@@ -241,48 +277,99 @@ fn div(cpu: &mut Cpu, num: i32, den: i32) {
     cpu.regs.set(3, (q as i64).unsigned_abs() as u32);
 }
 
-fn isqrt(v: u32) -> u32 {
-    let mut lo = 0u64;
-    let mut hi = 0x1_0000u64;
-    while lo + 1 < hi {
-        let mid = (lo + hi) / 2;
-        if mid * mid <= v as u64 {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
+/// Pętla dzielenia BIOS-u robi jeden obrót na każdy bit ilorazu (liczy na modułach).
+fn div_cycles(num: i32, den: i32) -> u32 {
+    let loops =
+        den.unsigned_abs().leading_zeros() as i32 - num.unsigned_abs().leading_zeros() as i32;
+    11 + 13 * loops.max(1) as u32
+}
+
+/// Pierwiastek całkowity metodą Newtona, tak jak robi to BIOS: (wynik, cykle). Czas zależy od
+/// liczby iteracji i długości dzieleń w środku, więc liczymy go przy okazji.
+fn bios_sqrt(x: u32) -> (u32, u32) {
+    if x == 0 {
+        return (0, 53);
     }
-    lo as u32
+    let mut cycles = 15;
+    // Pierwsze przybliżenie: potęga dwójki w okolicy pierwiastka.
+    let (mut upper, mut bound) = (x, 1u32);
+    while bound < upper {
+        upper >>= 1;
+        bound <<= 1;
+        cycles += 6;
+    }
+    loop {
+        cycles += 6;
+        // `x / bound` dzieleniem pisemnym: najpierw wyrównanie dzielnika, potem bity ilorazu.
+        let (mut rest, mut quotient, mut shifted) = (x, 0u32, bound);
+        loop {
+            cycles += 5;
+            let before = shifted;
+            if shifted <= rest >> 1 {
+                shifted <<= 1;
+            }
+            if before >= rest >> 1 {
+                break;
+            }
+        }
+        loop {
+            cycles += 8;
+            quotient <<= 1;
+            if rest >= shifted {
+                quotient += 1;
+                rest -= shifted;
+            }
+            if shifted == bound {
+                break;
+            }
+            shifted >>= 1;
+        }
+        let next = (bound + quotient) >> 1;
+        if next >= bound {
+            return (bound, cycles);
+        }
+        bound = next;
+    }
 }
 
 /// Wynik `ArcTan` razem z tym, co BIOS przy okazji zostawia w rejestrach.
+#[derive(Debug, PartialEq)]
 struct Atan {
     angle: i32,
     /// `-(tan²)` w 1.14 (trafia do r1).
     a: i32,
     /// Wartość wielomianu przed ostatnim mnożeniem (trafia do r3).
     b: i32,
+    /// Czas liczenia: mnożenia BIOS-u trwają tym dłużej, im szersze liczby.
+    cycles: u32,
 }
 
 /// Aproksymacja wielomianowa z oryginalnego BIOS-u (wejście: tan w 1.14).
 fn arctan(i: i32) -> Atan {
     // Wszystkie mnożenia zawijają się jak 32-bitowe rejestry – wejście spoza
     // zakresu ±0x4000 też daje deterministyczny wynik (jsmolka/Peter Lemon testują takie).
-    let a = (i.wrapping_mul(i) >> 14).wrapping_neg();
-    let mut b = (0xA9i32.wrapping_mul(a) >> 14).wrapping_add(0x390);
+    let mut cycles = 37;
+    let mut mul = |x: i32, y: i32| {
+        let product = x.wrapping_mul(y);
+        cycles += Cpu::mul_cycles(product as u32, true);
+        product
+    };
+    let a = (mul(i, i) >> 14).wrapping_neg();
+    let mut b = (mul(0xA9, a) >> 14).wrapping_add(0x390);
     for c in [0x91C, 0xFB6, 0x16AA, 0x2081, 0x3651, 0xA2F9] {
-        b = (b.wrapping_mul(a) >> 14).wrapping_add(c);
+        b = (mul(b, a) >> 14).wrapping_add(c);
     }
     Atan {
         angle: i.wrapping_mul(b) >> 16,
         a,
         b,
+        cycles,
     }
 }
 
-/// Kąt wektora (x, y) oraz wartość r1 po wywołaniu (`None` – BIOS jej nie rusza, bo dla
-/// wektorów na osiach nie liczy wielomianu).
-fn arctan2(x: i32, y: i32) -> (i32, Option<i32>) {
+/// Kąt wektora (x, y) oraz obliczony po drodze `ArcTan` (`None` – dla wektorów na osiach BIOS
+/// nie liczy wielomianu, więc nie rusza też r1).
+fn arctan2(x: i32, y: i32) -> (i32, Option<Atan>) {
     if y == 0 {
         return (if x >= 0 { 0 } else { 0x8000 }, None);
     }
@@ -312,7 +399,7 @@ fn arctan2(x: i32, y: i32) -> (i32, Option<i32>) {
     } else {
         base + t.angle
     };
-    (angle, Some(t.a))
+    (angle, Some(t))
 }
 
 // ---- kopiowanie ----------------------------------------------------------------
@@ -689,10 +776,13 @@ mod tests {
 
     #[test]
     fn sqrt_is_integer_floor() {
-        assert_eq!(isqrt(0), 0);
-        assert_eq!(isqrt(99), 9);
-        assert_eq!(isqrt(100), 10);
-        assert_eq!(isqrt(u32::MAX), 65535);
+        let around_squares = (1u32..=0xFFFF).flat_map(|r| [r * r - 1, r * r, r * r + 1]);
+        for v in (0..=1000)
+            .chain(around_squares)
+            .chain([u32::MAX - 1, u32::MAX])
+        {
+            assert_eq!(bios_sqrt(v).0, v.isqrt(), "{v}");
+        }
     }
 
     #[test]
@@ -711,6 +801,25 @@ mod tests {
             (cpu.regs.get(0), cpu.regs.get(1), cpu.regs.get(3)),
             (0x2000, 0xFFFF_C000, 0x170)
         );
+    }
+
+    #[test]
+    fn math_timing_depends_on_the_arguments() {
+        // Te same argumenty co w sekcji „timing” zestawu mGBA.
+        assert_eq!(math_cycles(0x06, 0x1234_5678, 0xFF), Some(284));
+        assert_eq!(math_cycles(0x06, 0xFF, 0x1234_5678), Some(24));
+        assert_eq!(math_cycles(0x07, 0xFF, 0x1234_5678), Some(284));
+        assert_eq!(math_cycles(0x08, 0, 0), Some(53));
+        assert_eq!(math_cycles(0x08, 0xFF, 0), Some(168));
+        assert_eq!(math_cycles(0x08, 0x1234_5678, 0), Some(1084));
+        assert_eq!(math_cycles(0x09, 0xFF, 0), Some(53));
+        // Znak nie wydłuża dzielenia, a wektor na osi nie wymaga wielomianu.
+        assert_eq!(
+            math_cycles(0x06, -1000i32 as u32, 3),
+            math_cycles(0x06, 1000, 3)
+        );
+        assert_eq!(math_cycles(0x0A, 5, 0), Some(11));
+        assert_eq!(math_cycles(0x0B, 0, 0), None);
     }
 
     #[test]

@@ -180,7 +180,7 @@ Kvarz is tested against community suites and real-hardware measurements:
 * [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests): ARM, Thumb, memory, NES-style, save (SRAM/Flash/EEPROM) and BIOS tests all report *All tests passed*.
 * [DenSinH/FuzzARM](https://github.com/DenSinH/FuzzARM): thousands of generated ARM/Thumb sequences match hardware.
 * [nba-emu/hw-test](https://github.com/nba-emu/hw-test): timers, IRQ and DMA latency, DMA latch and burst behaviour, VRAM mirrors, PPU register latching. A few of the hardest cycle-exact cases (e.g. `haltcnt` ROM timing, off by a couple of cycles) still differ.
-* [mgba-emu/suite](https://github.com/mgba-emu/suite): **6567 of 7002** checks pass. Memory, I/O reads, timer IRQs, shifter, carry, multiplication (including its carry flag), BIOS math, DMA and serial registers/timing are complete; what's left is mostly cycle counts with the cartridge prefetch buffer and inside BIOS calls (timing 1704/2020), cascaded timers (822/936) and a few edge cases (7/12). The visual video tests are not scored.
+* [mgba-emu/suite](https://github.com/mgba-emu/suite): **6687 of 7002** checks pass. Memory, I/O reads, timer IRQs, shifter, carry, multiplication (including its carry flag), BIOS math, DMA and serial registers/timing are complete; what's left is mostly cycle counts with the cartridge prefetch buffer and in the `CpuSet` BIOS call (timing 1824/2020), cascaded timers (822/936) and a few edge cases (7/12). The visual video tests are not scored.
 
 Known limitations:
 
