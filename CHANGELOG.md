@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
 
 * Gamepad shortcuts: `R2` holds turbo and `L2` rewinds out of the box; save / load state, pause, turbo toggle and screenshot can be assigned in *Help → Controls*.
 * Cartridge sensors: the gyro of *WarioWare: Twisted!*, the tilt sensor of *Yoshi Topsy-Turvy* / *Koro Koro Puzzle* (`J` `L` `I` `K` or the right stick) and the sunlight sensor of *Boktai* (`[` `]`).
