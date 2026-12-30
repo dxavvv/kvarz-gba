@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+* Cheat codes can be typed or pasted in the app (*Tools → Cheat codes*) and take effect at once; no more creating the `.cht` file by hand.
+* Fixed: text fields lost focus immediately, so the link cable's address and port couldn't be typed.
+
 ## 0.2.0
 
 * Continue where you left off: closing a game stores the exact spot (`game.resume`), and the start screen offers *Continue* with the last picture (also *Emulation → Continue last session*, `--resume`). Not offered when the game's save is newer than that spot.

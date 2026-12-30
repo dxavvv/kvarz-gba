@@ -45,7 +45,7 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 | ⌨ **Remappable keys** | Every console button and shortcut can be rebound; clashes are swapped automatically. Gamepads work out of the box and their buttons can be remapped too. |
 | 🔗 **Link cable (experimental)** | Two Kvarz instances can be linked over the network (*Tools → Link cable*): Normal 8/32-bit and Multi-Player modes, one frame of added latency. See the limitations below. |
 | 📳 **Rumble** | Games with a rumble cartridge (Drill Dozer, WarioWare: Twisted!) vibrate a gamepad that supports it. |
-| 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. GameShark / Action Replay raw codes. |
+| 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. GameShark / Action Replay raw codes, typed or pasted in *Tools → Cheat codes*. |
 | ▶ **Continue where you left off** | Closing a game keeps your exact spot; the start screen shows its last picture with a *Continue* button. It disappears if the game has a newer save, so it can't roll back your progress. |
 | 🩹 **ROM hacks & translations** | IPS, UPS and BPS patches are applied on the fly — the ROM on disk is never modified ([details](#rom-patches)). |
 | 🌍 **14 languages** | English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski, 日本語, 한국어, Русский and Türkçe — switch any time from *View → Language*, *Settings*, or the start screen; the [website](https://dxavvv.github.io/kvarz-gba/) has the same switcher. |
@@ -122,7 +122,7 @@ Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, 
 | `--keys "120+10=start"` | scripted key presses (testing) |
 | `--ui-shot f.png` `--ui-frames N` `--open settings,cpu,tiles` | window screenshots (used for the images here) |
 
-Cheat files: one code per line (`0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 16-bit, `2AAAAAAA VVVVVVVV` 32-bit), comments after `#`, `;` or `//`.
+Cheats can be edited in the window (*Tools → Cheat codes*, saved as `<rom>.cht`). Cheat files: one code per line (`0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 16-bit, `2AAAAAAA VVVVVVVV` 32-bit), comments after `#`, `;` or `//`.
 
 </details>
 

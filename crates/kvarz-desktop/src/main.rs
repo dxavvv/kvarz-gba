@@ -54,7 +54,7 @@ OPTIONS:
     --record <file.avi>  start recording gameplay to a file immediately (in the window: F8)
     --fullscreen         start fullscreen
     --mic                arm the microphone immediately (muted by default; in the window: F7)
-    --open <windows>     open tool windows: settings,cpu,palette,tiles,help,about,link
+    --open <windows>     open tool windows: settings,cpu,palette,tiles,help,about,link,cheats
     --link-host <port>   start hosting a link-cable game right away (e.g. 5555)
     --link-join <addr>   join a link-cable host right away (host[:port])
     --lang <code>        interface language: en, zh, es, fr, it, pt, de, nl, sv, pl, ja, ko, ru, tr

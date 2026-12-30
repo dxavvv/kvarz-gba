@@ -227,6 +227,8 @@ pub enum Cmd {
     Reset,
     SaveState(u32),
     LoadState(u32),
+    /// Nowa lista kodów z edytora (zastępuje poprzednią).
+    SetCheats(Vec<Cheat>),
     /// Wróć do miejsca, w którym skończyła się poprzednia sesja.
     Resume,
     Screenshot(PathBuf),
@@ -381,7 +383,7 @@ fn apply_link(gba: &mut gba_core::Gba, link: Option<&link::Link>) {
 }
 
 fn emulation_loop(
-    machine: Machine,
+    mut machine: Machine,
     audio_on: bool,
     sh: Arc<Shared>,
     rx: Receiver<Cmd>,
@@ -518,6 +520,11 @@ fn emulation_loop(
                         t("Failed to save the state").to_owned()
                     });
                     note.event(Event::SlotChanged(slot));
+                }
+                Cmd::SetCheats(list) => {
+                    machine.cheats = list;
+                    cheats_applied = true;
+                    gba.set_cheats(machine.cheats.clone());
                 }
                 Cmd::Resume => {
                     let loaded = std::fs::read(resume_path(&machine.rom_path))

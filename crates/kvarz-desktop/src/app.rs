@@ -82,6 +82,7 @@ struct Windows {
     help: bool,
     about: bool,
     link: bool,
+    cheats: bool,
 }
 
 struct SlotInfo {
@@ -99,6 +100,10 @@ pub struct App {
     info: Option<RomInfo>,
     rom_name: String,
     cheat_count: usize,
+    /// Plik z kodami bieżącej gry, jego treść w edytorze i błąd ostatniego zapisu.
+    cheat_path: PathBuf,
+    cheat_text: String,
+    cheat_error: Option<String>,
     texture: Option<TextureHandle>,
     /// (mnożnik, filtr liniowy) użyty przy ostatnim zbudowaniu tekstury gry.
     tex_key: (usize, bool, Filter),
@@ -166,6 +171,9 @@ impl App {
             info: None,
             rom_name: String::new(),
             cheat_count: 0,
+            cheat_path: PathBuf::new(),
+            cheat_text: String::new(),
+            cheat_error: None,
             texture: None,
             tex_key: (1, false, Filter::Off),
             ambient: None,
@@ -211,6 +219,7 @@ impl App {
                 "layers" => app.win.layers = true,
                 "help" => app.win.help = true,
                 "link" => app.win.link = true,
+                "cheats" => app.win.cheats = true,
                 "about" => app.win.about = true,
                 _ => {}
             }
@@ -339,16 +348,19 @@ impl App {
             .cli_cheats
             .clone()
             .unwrap_or_else(|| path.with_extension("cht"));
-        let cheats = match std::fs::read_to_string(&cheat_file) {
-            Ok(text) => match cheats::parse(&text) {
-                Ok(list) => list,
-                Err(e) => {
-                    self.toast(tf("Cheats: {0}", &[&e]));
-                    Vec::new()
-                }
-            },
-            Err(_) => Vec::new(),
+        let cheat_text = std::fs::read(&cheat_file)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        let (cheats, cheat_error) = match cheats::parse(&cheat_text) {
+            Ok(list) => (list, None),
+            Err(e) => {
+                self.toast(tf("Cheats: {0}", &[&e]));
+                (Vec::new(), Some(e))
+            }
         };
+        self.cheat_path = cheat_file;
+        self.cheat_text = cheat_text;
+        self.cheat_error = cheat_error;
         self.cheat_count = cheats.len();
         // Stara gra musi się zamknąć (i zapisać) przed startem nowej.
         self.emu = None;
@@ -463,6 +475,66 @@ impl App {
         }
     }
 
+    /// Sprawdza kody z edytora, zapisuje je obok gry i włącza od razu.
+    fn apply_cheat_text(&mut self) {
+        let list = match cheats::parse(&self.cheat_text) {
+            Ok(list) => list,
+            Err(e) => {
+                self.cheat_error = Some(e);
+                return;
+            }
+        };
+        // Pustego pliku nie tworzymy, ale istniejący trzeba wyczyścić.
+        if (!self.cheat_text.trim().is_empty() || self.cheat_path.exists())
+            && let Err(e) = std::fs::write(&self.cheat_path, &self.cheat_text)
+        {
+            self.cheat_error = Some(tf(
+                "Couldn't write {0}: {1}",
+                &[&self.cheat_path.display(), &e],
+            ));
+            return;
+        }
+        self.cheat_error = None;
+        self.cheat_count = list.len();
+        if let Some(e) = &self.emu {
+            e.shared.cheats_on.store(true, Relaxed);
+        }
+        self.send(Cmd::SetCheats(list));
+        self.toast(t("Cheats saved"));
+    }
+
+    fn cheats_ui(&mut self, ui: &mut egui::Ui) {
+        if self.emu.is_none() {
+            ui.label(RichText::new(t("Load a game to use cheats")).color(MUTED));
+            return;
+        }
+        ui.label(
+            RichText::new(t(
+                "One code per line: GameShark / Action Replay, decrypted (two 8-digit hex words). Text after # is a comment.",
+            ))
+            .small()
+            .color(MUTED),
+        );
+        ui.add_space(6.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut self.cheat_text)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("02000100 000000FF")
+                .desired_rows(10)
+                .desired_width(f32::INFINITY),
+        );
+        if let Some(e) = &self.cheat_error {
+            ui.label(RichText::new(e).color(ERROR));
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if widgets::primary_button(ui, t("Apply and save")).clicked() {
+                self.apply_cheat_text();
+            }
+            ui.label(RichText::new(tf("{0} active cheats", &[&self.cheat_count])).color(MUTED));
+        });
+    }
+
     fn toggle_cheats(&mut self) {
         if let Some(e) = &self.emu {
             let v = !e.shared.cheats_on.load(Relaxed);
@@ -503,14 +575,12 @@ impl App {
     }
 
     fn keyboard(&mut self, ctx: &egui::Context) {
-        // Żaden przycisk nie może przechwycić klawiatury: po kliknięciu egui daje mu fokus, a wtedy
-        // Spacja „klika" go ponownie, a Tab przeskakuje po kontrolkach zamiast włączać turbo.
-        ctx.memory_mut(|m| {
-            if let Some(id) = m.focused() {
-                m.surrender_focus(id);
-            }
-        });
+        release_focus_from_buttons(ctx);
         if ctx.egui_wants_keyboard_input() {
+            // Piszemy w polu tekstowym: konsola nie może widzieć trzymanych klawiszy.
+            if let Some(e) = &self.emu {
+                e.shared.keys.store(0, Relaxed);
+            }
             return;
         }
         // Stan Tab liczymy sami ze zdarzeń surowych (egui nie pokazuje go jako wciśniętego).
@@ -1124,6 +1194,7 @@ impl App {
                 ui.checkbox(&mut self.win.layers, t("Picture layers"));
                 ui.separator();
                 ui.checkbox(&mut self.win.link, t("Link cable"));
+                ui.checkbox(&mut self.win.cheats, t("Cheat codes"));
             });
             ui.menu_button(t("Help"), |ui| {
                 ui.checkbox(&mut self.win.help, t("Controls"));
@@ -2290,6 +2361,18 @@ impl App {
             .show(ctx, |ui| self.link_ui(ui));
         self.win.link = link_open;
 
+        let mut cheats_open = self.win.cheats;
+        egui::Window::new(t("Cheat codes"))
+            .id(egui::Id::NULL.with("win_cheats"))
+            .open(&mut cheats_open)
+            .default_width(360.0)
+            .default_pos([80.0, 110.0])
+            .resizable(false)
+            .scroll([false, true])
+            .max_height(win_max)
+            .show(ctx, |ui| self.cheats_ui(ui));
+        self.win.cheats = cheats_open;
+
         let mut about = self.win.about;
         egui::Window::new(t("About"))
             .id(egui::Id::NULL.with("win_about"))
@@ -3111,6 +3194,17 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
+/// Żaden przycisk nie może przechwycić klawiatury: po kliknięciu egui daje mu fokus, a wtedy
+/// Spacja „klika" go ponownie, a Tab przeskakuje po kontrolkach zamiast włączać turbo. Pola
+/// tekstowe fokus zachowują, inaczej nie dałoby się w nich pisać.
+fn release_focus_from_buttons(ctx: &egui::Context) {
+    if let Some(id) = ctx.memory(|m| m.focused())
+        && egui::TextEdit::load_state(ctx, id).is_none()
+    {
+        ctx.memory_mut(|m| m.surrender_focus(id));
+    }
+}
+
 /// Miniatura 120×80 (surowe RGB) zapisana obok stanu.
 fn load_thumb(ctx: &egui::Context, name: &str, path: &Path) -> Option<TextureHandle> {
     let bytes = std::fs::read(path).ok()?;
@@ -3154,6 +3248,45 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn text_fields_keep_focus_and_buttons_lose_it() {
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        let frame = |events: Vec<egui::Event>, focus_button: bool, text: &mut String| {
+            release_focus_from_buttons(&ctx);
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let field = ui.text_edit_singleline(text);
+                let button = ui.button("x");
+                if ctx.memory(|m| m.focused()).is_none() {
+                    if focus_button {
+                        button.request_focus();
+                    } else {
+                        field.request_focus();
+                    }
+                }
+            });
+            output.textures_delta.clear();
+        };
+        frame(Vec::new(), false, &mut text);
+        frame(Vec::new(), false, &mut text);
+        frame(vec![egui::Event::Text("ab".into())], false, &mut text);
+        assert_eq!(text, "ab");
+
+        ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+        frame(Vec::new(), true, &mut text);
+        assert!(ctx.memory(|m| m.focused()).is_some(), "przycisk ma fokus");
+        release_focus_from_buttons(&ctx);
+        assert!(ctx.memory(|m| m.focused()).is_none());
+    }
 
     #[test]
     fn sharp_scaling_picks_integer_factor_for_fractional_scales() {
