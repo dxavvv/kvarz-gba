@@ -18,7 +18,7 @@ const SECTIONS: [(&str, u32); 13] = [
     ("Timer IRQ", 90),
     ("Shifter", 140),
     ("Carry", 93),
-    ("Multiply long", 52),
+    ("Multiply long", 72),
     ("BIOS math", 615),
     ("DMA", 1244),
     ("SIO register R/W", 90),

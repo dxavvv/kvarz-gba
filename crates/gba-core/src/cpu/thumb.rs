@@ -3,7 +3,7 @@
 //! W stanie Thumb R15 = A + 4, więc odczyt PC w instrukcjach dostaje
 //! prawidłową wartość bez poprawek.
 
-use super::{Cpu, LR, PC, SP, alu};
+use super::{Cpu, LR, PC, SP, alu, mulflags};
 use crate::bus::Bus;
 
 impl Cpu {
@@ -207,10 +207,16 @@ impl Cpu {
             }
             0xC => self.thumb_logic(rd, a | b),
             0xD => {
-                // MUL: C nieokreślone po mnożeniu – zostawiamy bez zmian
+                // MUL: mnożnikiem jest Rd (`a`).
                 let v = a.wrapping_mul(b);
-                bus.idle(Self::mul_cycles(a, true));
+                let cycles = Self::mul_cycles(a, true);
+                bus.idle(cycles);
                 self.regs.set(rd, v);
+                let carry = if cycles == 4 {
+                    mulflags::carry_full(a)
+                } else {
+                    mulflags::carry_early(b, a, 0)
+                };
                 self.thumb_set_nzc(v, carry);
             }
             0xE => self.thumb_logic(rd, a & !b),

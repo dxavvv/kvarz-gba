@@ -3,6 +3,7 @@
 ## Unreleased
 
 * Cheats: unencrypted CodeBreaker codes (`82025840 0044`) work next to raw GameShark / Action Replay ones, including conditions, button combinations and series. Encrypted codes are still not supported.
+* Accuracy: the carry flag after multiply instructions now matches real hardware (all 72 multiply tests of mgba-suite pass, up from 52).
 
 ## 0.2.1
 

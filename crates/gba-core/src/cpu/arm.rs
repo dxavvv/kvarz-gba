@@ -1,6 +1,6 @@
 //! Wykonanie instrukcji 32-bitowych (stan ARM).
 
-use super::{Cpu, LR, PC, alu};
+use super::{Cpu, LR, PC, alu, mulflags};
 use crate::bus::Bus;
 
 impl Cpu {
@@ -225,15 +225,21 @@ impl Cpu {
         let rm = self.regs.get((op & 0xF) as usize);
         let accumulate = op & (1 << 21) != 0;
 
-        let mut res = rm.wrapping_mul(rs);
-        if accumulate {
-            res = res.wrapping_add(self.regs.get(rn));
-        }
+        let accum = if accumulate { self.regs.get(rn) } else { 0 };
+        let res = rm.wrapping_mul(rs).wrapping_add(accum);
+        let cycles = Self::mul_cycles(rs, true);
         self.regs.set(rd, res);
         if op & (1 << 20) != 0 {
-            self.set_nz(res); // C jest po MUL nieokreślone – zostawiamy bez zmian
+            self.set_nz(res);
+            let mut p = self.regs.cpsr();
+            p.set_c(if cycles == 4 {
+                mulflags::carry_full(rs)
+            } else {
+                mulflags::carry_early(rm, rs, accum)
+            });
+            self.regs.set_cpsr_flags(p);
         }
-        bus.idle(Self::mul_cycles(rs, true) + accumulate as u32);
+        bus.idle(cycles + accumulate as u32);
     }
 
     fn arm_mull<B: Bus>(&mut self, bus: &mut B, op: u32) {
@@ -244,24 +250,32 @@ impl Cpu {
         let rs = self.regs.get(((op >> 8) & 0xF) as usize);
         let rm = self.regs.get((op & 0xF) as usize);
 
-        let mut res = if signed {
+        let product = if signed {
             (rm as i32 as i64).wrapping_mul(rs as i32 as i64) as u64
         } else {
             (rm as u64) * (rs as u64)
         };
-        if accumulate {
-            let acc = ((self.regs.get(rdhi) as u64) << 32) | self.regs.get(rdlo) as u64;
-            res = res.wrapping_add(acc);
-        }
+        let (accum_hi, accum_lo) = if accumulate {
+            (self.regs.get(rdhi), self.regs.get(rdlo))
+        } else {
+            (0, 0)
+        };
+        let res = product.wrapping_add((u64::from(accum_hi) << 32) | u64::from(accum_lo));
+        let cycles = Self::mul_cycles(rs, signed);
         self.regs.set(rdlo, res as u32);
         self.regs.set(rdhi, (res >> 32) as u32);
         if op & (1 << 20) != 0 {
             let mut p = self.regs.cpsr();
             p.set_n(res >> 63 != 0);
             p.set_z(res == 0);
+            p.set_c(if cycles == 4 {
+                mulflags::carry_full_long(rm, rs, accum_hi, signed)
+            } else {
+                mulflags::carry_early(rm, rs, accum_lo)
+            });
             self.regs.set_cpsr_flags(p);
         }
-        bus.idle(Self::mul_cycles(rs, signed) + 1 + accumulate as u32);
+        bus.idle(cycles + 1 + accumulate as u32);
     }
 
     // ---- transfery ---------------------------------------------------------

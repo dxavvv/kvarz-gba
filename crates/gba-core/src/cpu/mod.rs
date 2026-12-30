@@ -11,6 +11,7 @@
 pub mod alu;
 mod arm;
 pub mod mode;
+mod mulflags;
 pub mod psr;
 pub mod registers;
 mod thumb;
