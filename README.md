@@ -46,7 +46,7 @@ Most emulators are either accurate-but-austere or pretty-but-sloppy. Kvarz aims 
 | 🔗 **Link cable (experimental)** | Two Kvarz instances can be linked over the network (*Tools → Link cable*): Normal 8/32-bit and Multi-Player modes, one frame of added latency. See the limitations below. |
 | 📳 **Rumble** | Games with a rumble cartridge (Drill Dozer, WarioWare: Twisted!) vibrate a gamepad that supports it. |
 | 🌀 **Cartridge sensors** | The gyro of WarioWare: Twisted!, the tilt sensor of Yoshi Topsy-Turvy and Koro Koro Puzzle (keys `J` `L` `I` `K` or the right stick) and the sunlight sensor of Boktai (`[` `]`). Built from the documented hardware protocol; not yet tried with the games themselves. |
-| 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. CodeBreaker and raw GameShark / Action Replay codes, typed or pasted in *Tools → Cheat codes*. |
+| 🗂 **Save states & cheats** | 9 slots with thumbnails, CRC-checked so a wrong-game or corrupted state is refused. CodeBreaker, GameShark and Action Replay codes, typed or pasted in *Tools → Cheat codes*. |
 | ▶ **Continue where you left off** | Closing a game keeps your exact spot; the start screen shows its last picture with a *Continue* button. It disappears if the game has a newer save, so it can't roll back your progress. |
 | 🩹 **ROM hacks & translations** | IPS, UPS and BPS patches are applied on the fly — the ROM on disk is never modified ([details](#rom-patches)). |
 | 🌍 **14 languages** | English (default), 中文, Español, Français, Italiano, Português, Deutsch, Nederlands, Svenska, Polski, 日本語, 한국어, Русский and Türkçe — switch any time from *View → Language*, *Settings*, or the start screen; the [website](https://dxavvv.github.io/kvarz-gba/) has the same switcher. |
@@ -130,7 +130,7 @@ On a gamepad `R2` holds turbo and `L2` rewinds; save / load state, pause, turbo 
 Cheats can be edited in the window (*Tools → Cheat codes*, saved as `<rom>.cht`). Cheat files: one code per line, comments after `#`, `;` or `//`. Two formats, told apart by their length:
 
 * **CodeBreaker**, unencrypted (8+4 hex digits, e.g. `82025840 0044`): writes (`3`, `8`), OR / AND / add (`2`, `6`, `E`), series (`4`), conditions (`7`, `A`, `B`, `C`, `F`) and *while these buttons are held* (`D0000020`). Enable codes (`0`, `1`) are skipped. Byte lists (`5`) and encrypted codes (`9`) are not supported and reported as an error.
-* **GameShark / Action Replay**, already decrypted (8+8): `0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 16-bit, `2AAAAAAA VVVVVVVV` 32-bit. Encrypted codes are not supported.
+* **GameShark / Action Replay** (8+8), pasted encrypted the way they are usually published: GameShark v1/v2 (writes, `D` and `E` conditions) and Action Replay v3 (writes and fills, pointer writes, add, slides, I/O writes, conditions with `ELSE` / `ENDIF`). Which device a line belongs to is detected from its contents. Decrypted GameShark codes work too: `0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 16-bit, `2AAAAAAA VVVVVVVV` 32-bit. ROM patches (such as "walk through walls"), `DEADFACE` re-seeding and device buttons are not supported.
 
 </details>
 

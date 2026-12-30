@@ -16,7 +16,7 @@ crates/
 │     ├─ cart.rs        ROM, SRAM, Flash 64/128 KiB, EEPROM 512 B / 8 KiB
 │     ├─ gpio.rs        cartridge pins and sensors: rumble, gyro, sunlight, tilt
 │     ├─ savefile.rs    importing saves from other emulators (see README)
-│     ├─ cheats.rs      raw GameShark / Action Replay and unencrypted CodeBreaker codes
+│     ├─ cheats.rs      cheat codes: CodeBreaker, GameShark, Action Replay (cheats/devices.rs)
 │     ├─ rtc.rs         S-3511 real-time clock (Pokémon R/S/E, …)
 │     ├─ state.rs       save states (header + CRC) and the rewind buffer (XOR deltas)
 │     ├─ bios.rs        replacement BIOS: SWI implemented in Rust + IRQ vector

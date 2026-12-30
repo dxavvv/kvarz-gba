@@ -511,7 +511,7 @@ impl App {
         }
         ui.label(
             RichText::new(t(
-                "One code per line: CodeBreaker (8+4 hex digits) or decrypted GameShark / Action Replay (8+8). Text after # is a comment.",
+                "One code per line: CodeBreaker (8+4 hex digits) or GameShark / Action Replay (8+8, encrypted or not). Text after # is a comment.",
             ))
             .small()
             .color(MUTED),

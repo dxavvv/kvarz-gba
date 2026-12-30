@@ -1,7 +1,8 @@
 //! Kody oszustw w dwóch formatach, rozpoznawanych po długości linii.
 //!
-//! **GameShark / Action Replay** „surowe”, już odszyfrowane: dwa słowa 8+8 cyfr, np.
-//! `02000100 0000FF00`. Najstarsza cyfra pierwszego słowa wybiera typ, reszta to adres:
+//! **GameShark / Action Replay**: dwa słowa 8+8 cyfr, zaszyfrowane (tak się je zwykle publikuje,
+//! patrz [`devices`]) albo już odszyfrowane, np. `02000100 0000FF00`. W odszyfrowanych
+//! najstarsza cyfra pierwszego słowa wybiera typ, reszta to adres:
 //!
 //! | Typ | Działanie                        |
 //! |-----|----------------------------------|
@@ -29,6 +30,8 @@
 
 use crate::bus::Bus;
 
+mod devices;
+
 /// Rejestr przycisków (bit skasowany = wciśnięty).
 const KEYINPUT: u32 = 0x0400_0130;
 
@@ -37,6 +40,28 @@ pub enum Width {
     Byte,
     Half,
     Word,
+}
+
+impl Width {
+    fn bytes(self) -> u32 {
+        match self {
+            Width::Byte => 1,
+            Width::Half => 2,
+            Width::Word => 4,
+        }
+    }
+
+    fn mask(self) -> u32 {
+        u32::MAX >> (32 - 8 * self.bytes())
+    }
+
+    fn read<B: Bus>(self, bus: &mut B, addr: u32) -> u32 {
+        match self {
+            Width::Byte => bus.read8(addr).into(),
+            Width::Half => bus.read16(addr & !1).into(),
+            Width::Word => bus.read32(addr & !3),
+        }
+    }
 }
 
 /// Co zrobić z komórką pamięci.
@@ -55,30 +80,51 @@ pub enum Test {
     /// Porównania ze znakiem.
     Greater,
     Less,
+    /// Porównania bez znaku.
+    Above,
+    Below,
     /// `pamięć AND wartość` jest niezerowe / zerowe.
     AnySet,
     NoneSet,
 }
 
-/// Warunek na 16-bitową komórkę pamięci.
+/// Warunek na komórkę pamięci.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Condition {
     pub addr: u32,
-    pub value: u16,
+    pub value: u32,
+    pub width: Width,
     pub test: Test,
+    /// Gałąź `ELSE`: warunek odwrócony.
+    pub negate: bool,
 }
 
 impl Condition {
+    fn half(addr: u32, value: u32, test: Test) -> Condition {
+        Condition {
+            addr,
+            value: value & 0xFFFF,
+            width: Width::Half,
+            test,
+            negate: false,
+        }
+    }
+
     fn holds<B: Bus>(&self, bus: &mut B) -> bool {
-        let now = bus.read16(self.addr & !1);
-        match self.test {
+        let now = self.width.read(bus, self.addr);
+        let shift = 32 - 8 * self.width.bytes();
+        let signed = |v: u32| (v << shift) as i32 >> shift;
+        let result = match self.test {
             Test::Equal => now == self.value,
             Test::NotEqual => now != self.value,
-            Test::Greater => (now as i16) > (self.value as i16),
-            Test::Less => (now as i16) < (self.value as i16),
+            Test::Greater => signed(now) > signed(self.value),
+            Test::Less => signed(now) < signed(self.value),
+            Test::Above => now > self.value,
+            Test::Below => now < self.value,
             Test::AnySet => now & self.value != 0,
             Test::NoneSet => now & self.value == 0,
-        }
+        };
+        result != self.negate
     }
 }
 
@@ -88,8 +134,10 @@ pub struct Cheat {
     pub value: u32,
     pub width: Width,
     pub op: Op,
-    /// Ile komórek obejmuje kod (zwykle 1, więcej w serii CodeBreakera) i jak rosną.
-    pub count: u16,
+    /// Zapis przez wskaźnik: `addr` trzyma adres, do którego dodajemy to przesunięcie.
+    pub indirect: Option<u32>,
+    /// Ile komórek obejmuje kod (zwykle 1, więcej w seriach) i jak rosną.
+    pub count: u32,
     pub addr_step: u32,
     pub value_step: u32,
     /// Kod działa tylko, gdy wszystkie są spełnione.
@@ -115,6 +163,7 @@ impl Cheat {
             value,
             width,
             op: Op::Write,
+            indirect: None,
             count: 1,
             addr_step: 0,
             value_step: 0,
@@ -139,6 +188,13 @@ impl Cheat {
             return;
         }
         let (mut addr, mut value) = (self.addr, self.value);
+        if let Some(offset) = self.indirect {
+            addr = bus.read32(addr & !3).wrapping_add(offset);
+            // Wskaźnik bywa pusty (np. na ekranie tytułowym) – wtedy nie piszemy nigdzie.
+            if !matches!(addr >> 24, 2..=7) {
+                return;
+            }
+        }
         for _ in 0..self.count {
             match self.width {
                 Width::Byte => {
@@ -159,6 +215,17 @@ impl Cheat {
         }
     }
 
+    /// Koniec serii też musi leżeć w dozwolonej pamięci – inaczej literówka w kroku albo liczniku
+    /// mogłaby np. nadpisać zapis gry.
+    fn check_range(&self) -> Result<(), String> {
+        let steps = u64::from(self.count.saturating_sub(1));
+        let end = u64::from(self.addr) + steps * u64::from(self.addr_step);
+        if end >= 0x0800_0000 || self.count > 0x4_0000 {
+            return Err("the code series runs outside writable memory".into());
+        }
+        Ok(())
+    }
+
     /// Nowa zawartość komórki; starą czytamy tylko wtedy, gdy jest potrzebna.
     fn combine(&self, value: u32, old: impl FnOnce() -> u32) -> u32 {
         match self.op {
@@ -170,20 +237,41 @@ impl Cheat {
     }
 }
 
-/// Stan parsera: kody CodeBreakera potrafią zajmować kilka linii.
+/// Stan parsera: niektóre kody zajmują kilka linii, a warunki obejmują następne.
 #[derive(Default)]
 struct Parser {
     cheats: Vec<Cheat>,
-    /// Warunki czekające na kod, i linia ostatniego z nich.
-    conditions: Vec<Condition>,
-    condition_line: usize,
-    /// Pierwsza linia serii (typ 4) czekająca na parametry, i jej numer.
-    series: Option<(Cheat, usize)>,
+    /// Warunki obowiązujące kolejne kody.
+    guards: Vec<Guard>,
+    /// Kod czekający na drugą linię, i numer pierwszej.
+    pending: Option<(Pending, usize)>,
+}
+
+struct Guard {
+    condition: Condition,
+    /// Ile kodów jeszcze obejmuje; `None` – do `ENDIF` albo końca listy.
+    left: Option<u32>,
+    used: bool,
+    line: usize,
+}
+
+enum Pending {
+    /// Seria CodeBreakera (typ 4).
+    Series(Cheat),
+    /// Seria Action Replay.
+    Slide { addr: u32, width: Width },
+    /// Druga linia kodu, którego nie wykonujemy.
+    Skip,
 }
 
 impl Parser {
     fn push(&mut self, mut cheat: Cheat) {
-        cheat.conditions = std::mem::take(&mut self.conditions);
+        cheat.conditions = self.guards.iter().map(|g| g.condition).collect();
+        for g in &mut self.guards {
+            g.used = true;
+            g.left = g.left.map(|n| n.saturating_sub(1));
+        }
+        self.guards.retain(|g| g.left != Some(0));
         self.cheats.push(cheat);
     }
 
@@ -193,26 +281,39 @@ impl Parser {
         let (first, second) = (hex(&digits[..8])?, hex(&digits[8..])?);
         let code_breaker = digits.len() == 12;
 
-        if let Some((mut cheat, _)) = self.series.take() {
-            if !code_breaker {
-                return Err("expected the second line of the type 4 code (8+4 hex digits)".into());
+        match self.pending.take() {
+            Some((Pending::Series(mut cheat), _)) => {
+                if !code_breaker {
+                    return Err(
+                        "expected the second line of the type 4 code (8+4 hex digits)".into(),
+                    );
+                }
+                cheat.value_step = first >> 16;
+                cheat.count = first & 0xFFFF;
+                cheat.addr_step = second;
+                cheat.check_range()?;
+                self.push(cheat);
+                return Ok(());
             }
-            cheat.value_step = first >> 16;
-            cheat.count = first as u16;
-            cheat.addr_step = second;
-            // Koniec serii też musi leżeć w dozwolonej pamięci – inaczej literówka w kroku
-            // mogłaby np. nadpisać zapis gry.
-            let steps = u64::from(cheat.count.saturating_sub(1));
-            if u64::from(cheat.addr) + steps * u64::from(cheat.addr_step) >= 0x0800_0000 {
-                return Err("the type 4 series runs outside writable memory".into());
+            Some((pending, _)) => {
+                if code_breaker {
+                    return Err("expected the second line of the code (8+8 hex digits)".into());
+                }
+                if let Pending::Slide { addr, width } = pending {
+                    let (value, steps) = Self::second_line(first, second);
+                    let mut cheat = Cheat::new(checked_address(addr)?, value & width.mask(), width);
+                    cheat.value_step = steps >> 24;
+                    cheat.count = steps >> 16 & 0xFF;
+                    cheat.addr_step = (steps & 0xFFFF) * width.bytes();
+                    cheat.check_range()?;
+                    self.push(cheat);
+                }
+                return Ok(());
             }
-            self.push(cheat);
-            return Ok(());
+            None => {}
         }
         if !code_breaker {
-            let cheat = Cheat::decode(first, second)?;
-            self.push(cheat);
-            return Ok(());
+            return self.device_line(number, first, second);
         }
 
         let value = second as u16;
@@ -236,7 +337,8 @@ impl Parser {
             }
             4 => {
                 let addr = checked_address(first)?;
-                self.series = Some((Cheat::new(addr, second, Width::Half), number));
+                let cheat = Cheat::new(addr, second, Width::Half);
+                self.pending = Some((Pending::Series(cheat), number));
             }
             7 | 0xA | 0xB | 0xC | 0xF => {
                 let test = match kind {
@@ -247,16 +349,11 @@ impl Parser {
                     _ => Test::AnySet,
                 };
                 let addr = checked_address(first)?;
-                self.conditions.push(Condition { addr, value, test });
-                self.condition_line = number;
+                self.guard(number, Condition::half(addr, value.into(), test), Some(1));
             }
             0xD if first == 0xD000_0020 => {
-                self.conditions.push(Condition {
-                    addr: KEYINPUT,
-                    value,
-                    test: Test::NoneSet,
-                });
-                self.condition_line = number;
+                let condition = Condition::half(KEYINPUT, value.into(), Test::NoneSet);
+                self.guard(number, condition, Some(1));
             }
             9 => return Err("encrypted CodeBreaker codes (type 9) aren't supported".into()),
             _ => return Err(format!("unsupported code type: {kind:X}")),
@@ -265,13 +362,16 @@ impl Parser {
     }
 
     fn finish(self) -> Result<Vec<Cheat>, String> {
-        if let Some((_, line)) = self.series {
-            return Err(format!("line {line}: the type 4 code needs a second line"));
+        if let Some((pending, line)) = self.pending {
+            return Err(match pending {
+                Pending::Series(_) => format!("line {line}: the type 4 code needs a second line"),
+                _ => format!("line {line}: the code needs a second line"),
+            });
         }
-        if !self.conditions.is_empty() {
+        if let Some(g) = self.guards.iter().find(|g| g.left.is_some() && !g.used) {
             return Err(format!(
                 "line {}: a condition needs a code after it",
-                self.condition_line
+                g.line
             ));
         }
         Ok(self.cheats)
