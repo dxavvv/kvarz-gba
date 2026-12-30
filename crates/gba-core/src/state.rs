@@ -200,7 +200,7 @@ pub fn unwrap(file: &[u8], rom_crc: u32) -> Result<&[u8], String> {
     let version = r.u32();
     if version != VERSION {
         return Err(format!(
-            "nieobsługiwana wersja stanu ({version}, oczekiwano {VERSION})"
+            "unsupported state version ({version}, expected {VERSION})"
         ));
     }
     if r.u32() != rom_crc {
@@ -210,7 +210,7 @@ pub fn unwrap(file: &[u8], rom_crc: u32) -> Result<&[u8], String> {
     let crc = r.u32();
     let payload = file
         .get(r.pos..r.pos + len)
-        .ok_or("plik stanu jest ucięty")?;
+        .ok_or("the state file is truncated")?;
     if crc32(payload) != crc {
         return Err("the state file is corrupted (bad checksum)".into());
     }
