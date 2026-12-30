@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Cheats: unencrypted CodeBreaker codes (`82025840 0044`) work next to raw GameShark / Action Replay ones, including conditions, button combinations and series. Encrypted codes are still not supported.
+
 ## 0.2.1
 
 * Cheat codes can be typed or pasted in the app (*Tools → Cheat codes*) and take effect at once; no more creating the `.cht` file by hand.

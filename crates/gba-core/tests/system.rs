@@ -252,6 +252,21 @@ fn cheats_are_frozen_into_memory_every_frame() {
     assert_eq!(gba.peek32(0x0200_0010) >> 16, 0xCAFE);
 }
 
+#[test]
+fn code_breaker_key_condition_reads_the_real_pad() {
+    use gba_core::cheats;
+    use gba_core::gba::key;
+    let mut gba = Gba::new(vblank_rom(), None, true);
+    // Zapis tylko przy wciśniętych L + R.
+    gba.set_cheats(cheats::parse("D0000020 0300\n32000010 00AB").unwrap());
+    gba.set_keys(key::R);
+    gba.run_frame();
+    assert_eq!(gba.peek32(0x0200_0010), 0, "samo R nie wystarcza");
+    gba.set_keys(key::L | key::R);
+    gba.run_frame();
+    assert_eq!(gba.peek32(0x0200_0010), 0xAB);
+}
+
 /// Test odporności: ROM z losowych bajtów zmusza CPU do wykonywania śmieci (nieznane
 /// instrukcje, losowe zapisy do I/O, DMA, timerów, dźwięku). Emulator nie może spanikować,
 /// a save state z takiego stanu musi dać się wczytać z powrotem.
