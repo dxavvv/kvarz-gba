@@ -182,6 +182,8 @@ pub struct Shared {
     pub color: AtomicBool,
     pub blend: AtomicBool,
     pub cheats_on: AtomicBool,
+    /// Czy jest co cofnąć po wczytaniu stanu.
+    pub can_undo_load: AtomicBool,
     /// Okna diagnostyczne chcą świeżych danych.
     pub debug_on: AtomicBool,
     /// Maska widocznych warstw PPU (bity 8–12).
@@ -227,6 +229,8 @@ pub enum Cmd {
     Reset,
     SaveState(u32),
     LoadState(u32),
+    /// Wróć do stanu sprzed ostatniego wczytania (np. po przypadkowym F9).
+    UndoLoad,
     /// Nowa lista kodów z edytora (zastępuje poprzednią).
     SetCheats(Vec<Cheat>),
     /// Wróć do miejsca, w którym skończyła się poprzednia sesja.
@@ -296,6 +300,7 @@ impl EmuHandle {
             color: AtomicBool::new(initial.color_correction),
             blend: AtomicBool::new(initial.frame_blend),
             cheats_on: AtomicBool::new(true),
+            can_undo_load: AtomicBool::new(false),
             debug_on: AtomicBool::new(false),
             layers: AtomicU16::new(machine.layers),
             fps10: AtomicU32::new(0),
@@ -411,6 +416,8 @@ fn emulation_loop(
     let mut link_pending: Option<link::Pending> = None;
     let correction = video::ColorCorrection::new();
     let mut rewind = Rewind::new(REWIND_DEPTH);
+    // Migawka sprzed ostatniego wczytania stanu; zapis gry z tamtej chwili wraca razem z nią.
+    let mut undo_load: Option<Vec<u8>> = None;
 
     let mut samples = Vec::new();
     let mut recorder: Option<Recorder> = None;
@@ -506,6 +513,8 @@ fn emulation_loop(
                     }
                     cheats_applied = true;
                     rewind.clear();
+                    undo_load = None;
+                    sh.can_undo_load.store(false, Relaxed);
                     note.msg(t("Reset"));
                 }
                 Cmd::SaveState(slot) => {
@@ -521,12 +530,23 @@ fn emulation_loop(
                     });
                     note.event(Event::SlotChanged(slot));
                 }
+                Cmd::UndoLoad => {
+                    if let Some(before) = undo_load.take()
+                        && gba.restore(&before)
+                    {
+                        sh.can_undo_load.store(false, Relaxed);
+                        rewind.clear();
+                        apply_link(&mut gba, link.as_ref());
+                        note.msg(t("State load undone"));
+                    }
+                }
                 Cmd::SetCheats(list) => {
                     machine.cheats = list;
                     cheats_applied = true;
                     gba.set_cheats(machine.cheats.clone());
                 }
                 Cmd::Resume => {
+                    let before = gba.snapshot();
                     let loaded = std::fs::read(resume_path(&machine.rom_path))
                         .map_err(|e| e.to_string())
                         .and_then(|bytes| gba.load_state(&bytes));
@@ -534,19 +554,23 @@ fn emulation_loop(
                         Ok(()) => {
                             rewind.clear();
                             apply_link(&mut gba, link.as_ref());
+                            undo_load = Some(before);
+                            sh.can_undo_load.store(true, Relaxed);
                             note.msg(t("Continued where you left off"));
                         }
                         Err(e) => note.msg(tf("Couldn't load the state: {0}", &[&e])),
                     }
                 }
                 Cmd::LoadState(slot) => match std::fs::read(machine.state_path(slot)) {
-                    Ok(bytes) => match gba.load_state(&bytes) {
-                        Ok(()) => {
+                    Ok(bytes) => match (gba.snapshot(), gba.load_state(&bytes)) {
+                        (before, Ok(())) => {
+                            undo_load = Some(before);
+                            sh.can_undo_load.store(true, Relaxed);
                             rewind.clear();
                             apply_link(&mut gba, link.as_ref());
                             note.msg(tf("State loaded from slot {0}", &[&slot]));
                         }
-                        Err(e) => note.msg(tf("Couldn't load the state: {0}", &[&e])),
+                        (_, Err(e)) => note.msg(tf("Couldn't load the state: {0}", &[&e])),
                     },
                     Err(_) => note.msg(tf("Slot {0} is empty", &[&slot])),
                 },

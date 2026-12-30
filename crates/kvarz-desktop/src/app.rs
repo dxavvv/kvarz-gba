@@ -1076,6 +1076,17 @@ impl App {
                         }
                     });
                 });
+                let can_undo = self
+                    .emu
+                    .as_ref()
+                    .is_some_and(|e| e.shared.can_undo_load.load(Relaxed));
+                if ui
+                    .add_enabled(can_undo, egui::Button::new(t("Undo loading a state")))
+                    .clicked()
+                {
+                    self.send(Cmd::UndoLoad);
+                    ui.close();
+                }
                 let cheats_on = self
                     .emu
                     .as_ref()

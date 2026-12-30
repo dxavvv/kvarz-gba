@@ -3,6 +3,7 @@
 ## Unreleased
 
 * Cheat codes can be typed or pasted in the app (*Tools → Cheat codes*) and take effect at once; no more creating the `.cht` file by hand.
+* *Emulation → Undo loading a state* brings back the game (and its save) as it was before the last load, for when `F9` was pressed by mistake.
 * Fixed: text fields lost focus immediately, so the link cable's address and port couldn't be typed.
 
 ## 0.2.0
