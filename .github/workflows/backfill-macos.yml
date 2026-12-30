@@ -1,0 +1,44 @@
+name: Backfill the macOS package
+
+# macOS runners are sometimes never assigned and the release goes out without that package.
+# To add it afterwards, write the tag (e.g. v0.2.0) into .github/backfill-macos and push to main:
+# the package is built from the tag and attached to the existing release.
+on:
+  push:
+    branches: [main]
+    paths: [".github/backfill-macos"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    name: macos-arm64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Which release
+        run: echo "TAG=$(tr -d '[:space:]' < .github/backfill-macos)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          path: src
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release -p kvarz-desktop
+        working-directory: src
+      - name: Package
+        run: |
+          mkdir -p dist/kvarz
+          cp src/target/release/kvarz src/README.md src/LICENSE dist/kvarz/
+          tar -C dist -czf kvarz-macos-arm64.tar.gz kvarz
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --pattern SHA256SUMS.txt
+          { grep -v kvarz-macos-arm64 SHA256SUMS.txt || true; shasum -a 256 kvarz-macos-arm64.tar.gz; } > sums
+          mv sums SHA256SUMS.txt
+          gh release upload "$TAG" kvarz-macos-arm64.tar.gz SHA256SUMS.txt --clobber
