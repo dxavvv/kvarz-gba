@@ -23,7 +23,7 @@ const SECTIONS: [(&str, u32); 13] = [
     ("DMA", 1244),
     ("SIO register R/W", 90),
     ("SIO timing", 8),
-    ("Misc. edge case", 6),
+    ("Misc. edge case", 7),
 ];
 
 /// Najdłuższa sekcja kończy się po kilku tysiącach klatek; więcej oznacza zawieszenie.

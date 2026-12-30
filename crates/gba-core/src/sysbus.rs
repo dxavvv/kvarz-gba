@@ -273,6 +273,15 @@ impl SysBus {
         }
     }
 
+    /// Odczyt spod pustego adresu widzi, co jest na magistrali – także wartość z DMA, które
+    /// wyzwoliło się w trakcie bieżącej instrukcji, więc PPU musi być najpierw doliczone.
+    #[inline]
+    fn sync_before_open_bus(&mut self, addr: u32) {
+        if addr >= 0x1000_0000 && !self.in_dma {
+            self.sync();
+        }
+    }
+
     /// Zapis do palety/VRAM/OAM w trakcie widocznej linii musi trafić w PPU „w odpowiednim"
     /// pikselu, więc zegar peryferiów dogania wtedy bieżący cykl (jak przy zapisie do I/O).
     #[inline]
@@ -839,6 +848,7 @@ impl SysBus {
         // (nba hw-test: bus/128kb-boundary, dma/burst-into-tears).
         let mut did_rom = false;
         let mut first_unit = true;
+        let mut on_bus = None;
         for _ in 0..n {
             let (mut src_first, mut dst_first) = (false, false);
             if !did_rom {
@@ -859,6 +869,7 @@ impl SysBus {
             let src_seq = !src_first && self.rom_counter_seq();
             self.set_dma_seq(src & !(size - 1), src_seq);
             let v = self.dma_read(ch, src, word, src_seq);
+            on_bus = Some(v);
             let dst_seq = !dst_first && self.rom_counter_seq();
             self.set_dma_seq(dst & !(size - 1), dst_seq);
             if word {
@@ -878,6 +889,11 @@ impl SysBus {
             dst = step(dst, dst_mode);
         }
         self.next_seq = u32::MAX; // pierwszy dostęp CPU po DMA jest nieseryjny
+        // Na magistrali zostaje ostatnia przesłana wartość: odczyt spod pustego adresu widzi ją,
+        // dopóki CPU nie pobierze następnego opcodu (mgba-suite: „DMA Prefetch”).
+        if let Some(v) = on_bus {
+            self.open_bus = v;
+        }
         self.in_dma = false;
         self.cycles += 1;
         self.run_pending_dma();
@@ -1477,6 +1493,7 @@ impl Bus for SysBus {
     }
 
     fn read16(&mut self, addr: u32) -> u16 {
+        self.sync_before_open_bus(addr);
         self.poll_dma();
         self.sync_before_io(addr);
         self.cycles += self.access_cost(addr, 2);
@@ -1484,6 +1501,7 @@ impl Bus for SysBus {
     }
 
     fn read32(&mut self, addr: u32) -> u32 {
+        self.sync_before_open_bus(addr);
         self.poll_dma();
         self.sync_before_io(addr);
         self.cycles += self.access_cost(addr, 4);
