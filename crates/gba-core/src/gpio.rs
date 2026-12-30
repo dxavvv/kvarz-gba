@@ -2,8 +2,8 @@
 //! GPIO (0x080000C4–C9) oraz przechyłomierz w obszarze SRAM. Opis: GBATEK, rozdziały
 //! „GBA Cart I/O Port (GPIO)”, „Gyro Sensor”, „Solar Sensor” i „Tilt Sensor”.
 //!
-//! Stan protokołów (rejestr przesuwny, licznik) nie jest częścią save state'u: gry zaczynają
-//! każdy odczyt od nowa, raz na klatkę.
+
+use crate::state::{Snapshot, StateReader, StateWriter};
 
 /// Najwyższy poziom światła w [`SensorInput::light`].
 pub const MAX_LIGHT: u8 = 10;
@@ -169,6 +169,32 @@ impl Port {
     }
 }
 
+/// Do save state'u trafia głównie to, co gra ustawia raz na początku (kierunek linii, włączony
+/// odczyt) – bez tego po wczytaniu stanu w świeżo uruchomionej grze czujnik by milczał.
+impl Snapshot for Port {
+    fn save(&self, w: &mut StateWriter) {
+        w.u8(self.data);
+        w.u8(self.direction);
+        w.bool(self.readable);
+        w.u16(self.gyro_shift);
+        w.bool(self.gyro_clock);
+        w.u16(self.solar_count);
+        w.u16(self.solar_target);
+        w.bool(self.solar_clock);
+    }
+
+    fn load(&mut self, r: &mut StateReader) {
+        self.data = r.u8() & 0xF;
+        self.direction = r.u8() & 0xF;
+        self.readable = r.bool();
+        self.gyro_shift = r.u16();
+        self.gyro_clock = r.bool();
+        self.solar_count = r.u16();
+        self.solar_target = r.u16();
+        self.solar_clock = r.bool();
+    }
+}
+
 /// Przechyłomierz: rejestry o szerokości bajtu pod 0x0E008000–0x0E008500.
 pub(crate) struct Tilt {
     armed: bool,
@@ -207,6 +233,20 @@ impl Tilt {
             0x8500 => Some((self.y >> 8) as u8 & 0xF),
             _ => None,
         }
+    }
+}
+
+impl Snapshot for Tilt {
+    fn save(&self, w: &mut StateWriter) {
+        w.bool(self.armed);
+        w.u16(self.x);
+        w.u16(self.y);
+    }
+
+    fn load(&mut self, r: &mut StateReader) {
+        self.armed = r.bool();
+        self.x = r.u16();
+        self.y = r.u16();
     }
 }
 

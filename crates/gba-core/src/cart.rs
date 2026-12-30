@@ -623,6 +623,13 @@ impl Snapshot for Cartridge {
         if let Some(rtc) = &self.rtc {
             rtc.save(w);
         }
+        // Na samym końcu: stany z wersji bez czujników po prostu kończą się wcześniej.
+        if let Some(port) = &self.port {
+            port.save(w);
+        }
+        if let Some(tilt) = &self.tilt {
+            tilt.save(w);
+        }
     }
 
     fn load(&mut self, r: &mut StateReader) {
@@ -654,6 +661,14 @@ impl Snapshot for Cartridge {
             (Some(rtc), true) => rtc.load(r),
             (None, false) => {}
             _ => r.fail(),
+        }
+        if r.has_more() {
+            if let Some(port) = &mut self.port {
+                port.load(r);
+            }
+            if let Some(tilt) = &mut self.tilt {
+                tilt.load(r);
+            }
         }
         self.dirty = true; // zawartość zapisu mogła się zmienić – niech frontend ją zapisze
     }
@@ -733,6 +748,31 @@ mod tests {
         assert_eq!(cart.backup_read8(0x0E00_8300), 0x82);
         assert_eq!(cart.backup_read8(0x0E00_0000), 0xFF, "reszta bez zmian");
         assert!(!cart.take_dirty(), "czujnik nie brudzi zapisu gry");
+    }
+
+    #[test]
+    fn save_state_keeps_the_sensor_port_and_still_loads_older_states() {
+        let rom = rom_with(b"RZWE", b"SRAM_V113");
+        let mut cart = Cartridge::new(rom.clone());
+        cart.gpio_write(0xC8, 1);
+        cart.gpio_write(0xC6, 0x0B);
+        cart.gpio_write(0xC4, 8);
+        let mut w = StateWriter::new();
+        cart.save(&mut w);
+
+        // Świeżo uruchomiona gra: port jeszcze nie jest skonfigurowany.
+        let mut fresh = Cartridge::new(rom.clone());
+        let mut r = StateReader::new(&w.buf);
+        fresh.load(&mut r);
+        assert!(r.ok() && fresh.rumble_active());
+        assert_eq!(fresh.gpio_read(0xC6), Some(0x0B));
+
+        // Stan z wersji 0.2.1 nie ma danych portu (8 pól, 11 bajtów).
+        let mut fresh = Cartridge::new(rom);
+        let mut r = StateReader::new(&w.buf[..w.buf.len() - 11]);
+        fresh.load(&mut r);
+        assert!(r.ok() && !fresh.rumble_active());
+        assert_eq!(fresh.gpio_read(0xC6), None);
     }
 
     #[test]

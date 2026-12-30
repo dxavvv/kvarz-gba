@@ -80,6 +80,12 @@ impl<'a> StateReader<'a> {
         self.failed = true;
     }
 
+    /// Czy został jeszcze jakiś nieprzeczytany bajt – po tym poznaje się, że starszy stan nie ma
+    /// pól dopisanych później na końcu.
+    pub fn has_more(&self) -> bool {
+        self.pos < self.data.len()
+    }
+
     /// `true`, jeśli żaden odczyt nie wyszedł poza dane.
     pub fn ok(&self) -> bool {
         !self.failed
