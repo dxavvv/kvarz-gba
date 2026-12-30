@@ -1083,7 +1083,8 @@ mod tests {
             ..Default::default()
         };
         let emu = EmuHandle::spawn(machine, false, eframe::egui::Context::default(), &config);
-        let first_byte = |path: &Path| std::fs::read(path).ok().map(|b| b[0]);
+        // Plik bywa przez chwilę pusty: wątek emulacji właśnie go zapisuje.
+        let first_byte = |path: &Path| std::fs::read(path).ok()?.first().copied();
         // Stan rejestru przycisków: bit skasowany = wciśnięty (A to bit 0, B to bit 1).
         let (a, b) = (0xFE, 0xFD);
 
