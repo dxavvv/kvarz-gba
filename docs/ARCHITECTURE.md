@@ -13,9 +13,10 @@ crates/
 │     ├─ sysbus.rs      memory map, I/O registers, IRQ, timers, DMA, wait-states
 │     ├─ ppu.rs         modes 0–5, sprites (incl. affine), windows, blending, mosaic
 │     ├─ apu.rs         4 PSG channels + Direct Sound A/B, mixer
-│     ├─ cart.rs        ROM, SRAM, Flash 64/128 KiB, EEPROM 512 B / 8 KiB, GPIO
+│     ├─ cart.rs        ROM, SRAM, Flash 64/128 KiB, EEPROM 512 B / 8 KiB
+│     ├─ gpio.rs        cartridge pins and sensors: rumble, gyro, sunlight, tilt
 │     ├─ savefile.rs    importing saves from other emulators (see README)
-│     ├─ cheats.rs      GameShark / Action Replay raw codes (8/16/32-bit)
+│     ├─ cheats.rs      raw GameShark / Action Replay and unencrypted CodeBreaker codes
 │     ├─ rtc.rs         S-3511 real-time clock (Pokémon R/S/E, …)
 │     ├─ state.rs       save states (header + CRC) and the rewind buffer (XOR deltas)
 │     ├─ bios.rs        replacement BIOS: SWI implemented in Rust + IRQ vector
@@ -37,16 +38,16 @@ The core takes a ROM and button state and returns a 240×160 `0x00RRGGBB` frame 
 
 ## Translations
 
-The English text is the key: the UI calls `t("Open ROM…")` or `tf("Slot {0}", &[&n])` and `lang/strings.tsv` maps it to the other nine languages (columns `en zh es fr it pt de nl sv pl`). A missing entry falls back to English. Unit tests check that every row has all ten columns, that `{N}` parameters match the English text, and that every `t()`/`tf()` literal in the sources has a row (and vice versa), so adding a string without translating it fails `cargo test`. The Chinese glyphs come from a ~70 KB subset of Noto Sans SC (`tools/subset_font.py` rebuilds it from the `zh` column). Core error messages stay in English. The website works the same way: English in `site/index.html`, other languages in `site/translations.js`, verified by `tools/check_site_i18n.js`.
+The English text is the key: the UI calls `t("Open ROM…")` or `tf("Slot {0}", &[&n])` and `lang/strings.tsv` maps it to the other thirteen languages (columns `en zh es fr it pt de nl sv pl ja ko ru tr`). A missing entry falls back to English. Unit tests check that every row has all fourteen columns, that `{N}` parameters match the English text, and that every `t()`/`tf()` literal in the sources has a row (and vice versa), so adding a string without translating it fails `cargo test`. The Chinese, Japanese and Korean glyphs come from small subsets of Noto Sans (`tools/subset_font.py` rebuilds them from those columns). Core error messages stay in English. The website works the same way: English in `site/index.html`, other languages in `site/translations.js`, verified by `tools/check_site_i18n.js`.
 
 ## Key decisions
 
 * **Pipeline.** R15 during an instruction has the exact hardware value (A+8 / A+4) and the A+8 opcode is fetched *before* instruction A executes, so self-modifying code right in front of the PC behaves as on hardware.
 * **Register banking.** Visible R0–R15 live in a single array; on a mode change R8–R14 are swapped with the bank's drawers. A register access is plain indexing.
-* **BIOS.** The original BIOS is not included. `SWI` calls are implemented in Rust (division, square root, arctan, CpuSet/FastSet, LZ77/RLE/Huffman decompression, BitUnPack, affine matrices, Halt/IntrWait/VBlankIntrWait…). `IntrWait` halts the CPU and rewinds the PC to the `SWI`, so after an interrupt it re-checks its flags exactly like the real routine. The IRQ dispatcher at `0x18` is byte-for-byte the original behaviour. A real BIOS can be supplied with `--bios`.
+* **BIOS.** The original BIOS is not included. `SWI` calls are implemented in Rust (division, square root, arctan, CpuSet/FastSet, LZ77/RLE/Huffman decompression, BitUnPack, affine matrices, Halt/IntrWait/VBlankIntrWait…). `IntrWait` halts the CPU and rewinds the PC to the `SWI`, so after an interrupt it re-checks its flags exactly like the real routine. The IRQ dispatcher at `0x18` is byte-for-byte the original behaviour. A call costs about as much time as in the real BIOS: the dispatcher reads the function number from the caller, and `Div`, `Sqrt` and `ArcTan` take longer or shorter depending on their arguments. A real BIOS can be supplied with `--bios`.
 * **Peripheral clock.** An I/O access synchronises timers and PPU to the moment of the access (a read sees the state before the access cycle, a write lands after it). A newly enabled timer starts after 1 cycle; an IRQ reaches the CPU with a 3-cycle delay counted from the previous instruction boundary; `HALTCNT` only works from BIOS code; DMA has a 3-cycle start, separate read/write sequences and a latch. Peripherals sync lazily against a `deadline`, which roughly doubled core speed.
 * **Timing.** The bus charges ROM/RAM wait-states from `WAITCNT` (Seq/NonSeq is detected from address continuity); the CPU adds internal cycles. With the prefetch buffer on (`WAITCNT` bit 14), code fetches that hit the 8-halfword buffer cost 1 cycle and data accesses to ROM break the stream — as on hardware.
-* **Open bus.** Reading an unused address returns the most recently fetched opcode.
+* **Open bus.** Reading an unused address returns the most recently fetched opcode, or the last value DMA moved if a transfer has just finished.
 * **Serial port.** Without a cable, an internal-clock transfer completes in hardware time (data = all ones) and raises its interrupt, so games waiting for a link don't hang. The keypad IRQ is edge-triggered.
 * **SOUNDBIAS.** Bits 14–15 change the mixer's sampling period (512…64 cycles) and resolution (9…6 bits).
 * **BIOS read protection.** Outside the BIOS a read returns the last instruction fetched from it (a latch), as on hardware; jsmolka's `bios.gba` passes even on the replacement BIOS.

@@ -247,7 +247,7 @@ Third-party crates ([egui](https://github.com/emilk/egui), [cpal](https://github
 
 ## Acknowledgements
 
-The community that documents this hardware: [GBATEK](https://problemkaputt.de/gbatek.htm) by Martin Korth, and the test suites by Julian Smolka (jsmolka), DenSinH and the NanoBoyAdvance team (nba-emu). Kvarz is an original implementation written from public documentation; no source code from other emulators is included.
+The community that documents this hardware: [GBATEK](https://problemkaputt.de/gbatek.htm) by Martin Korth, and the test suites by Julian Smolka (jsmolka), DenSinH and the NanoBoyAdvance team (nba-emu). Kvarz is an original implementation written from public documentation, with two exceptions, both marked in the source: the carry flag after multiplications (an algorithm by zaydlang and calc84maniac, ported from [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance)) and the timing model of the BIOS math calls (after [mGBA](https://github.com/mgba-emu/mgba), MPL-2.0).
 
 ---
 

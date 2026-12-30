@@ -65,7 +65,8 @@ const INTR_WAIT_EXIT_CYCLES: u32 = 40;
 const MATH_SWI_CYCLES: u32 = 42;
 
 /// Cykle spędzone w `Div`, `Sqrt`, `ArcTan` i `ArcTan2` poza wejściem i wyjściem; `None` dla
-/// pozostałych funkcji. Model czasów za mGBA (`src/gba/bios.c`).
+/// pozostałych funkcji. Model czasów (także liczenie cykli w
+/// `bios_sqrt` i `arctan`) przeniesiony z mGBA, `src/gba/bios.c`: © 2013–2015 Jeffrey Pfau, MPL-2.0.
 fn math_cycles(num: u8, r0: u32, r1: u32) -> Option<u32> {
     match num {
         0x06 => Some(div_cycles(r0 as i32, r1 as i32)),
