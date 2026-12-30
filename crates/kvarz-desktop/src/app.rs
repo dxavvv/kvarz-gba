@@ -597,6 +597,12 @@ impl App {
                     self.info = Some(*info);
                 }
                 Event::Message(m) => self.toast(m),
+                // Podczas przypisywania przycisku pad nie steruje emulatorem.
+                Event::PadShortcut(action) => {
+                    if self.pad_rebinding.is_none() {
+                        self.run_shortcut(ctx, action);
+                    }
+                }
                 Event::SlotChanged(n) => {
                     if let Some(e) = &self.emu {
                         let p = e.rom_path.clone();
@@ -614,6 +620,38 @@ impl App {
                     self.link_state = ev;
                 }
             }
+        }
+    }
+
+    /// Jednorazowe działanie skrótu (z klawiatury albo z pada). Skróty „trzymane” (turbo,
+    /// przewijanie) i czujniki obsługuje odczyt stanu w [`App::keyboard`].
+    fn run_shortcut(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Pause => self.toggle_pause(),
+            Action::FrameAdvance => self.send(Cmd::StepFrame),
+            Action::Reset => self.send(Cmd::Reset),
+            Action::SaveState => self.send(Cmd::SaveState(self.slot)),
+            Action::LoadState => self.send(Cmd::LoadState(self.slot)),
+            Action::Fullscreen => self.set_fullscreen(ctx, !self.fullscreen),
+            Action::Screenshot => self.send(Cmd::Screenshot(screenshot_dir())),
+            Action::Record => self.toggle_recording(),
+            Action::Mic => self.toggle_mic(),
+            Action::Mute => self.set_muted(!self.cfg.muted),
+            Action::ColorCorrection => self.set_color(!self.cfg.color_correction),
+            Action::FrameBlend => self.set_blend(!self.cfg.frame_blend),
+            Action::Cheats => self.toggle_cheats(),
+            Action::LightDown => self.change_light(-1),
+            Action::LightUp => self.change_light(1),
+            Action::SidePanel => self.cfg.show_side_panel = !self.cfg.show_side_panel,
+            Action::TurboToggle => {
+                self.turbo_latch = !self.turbo_latch;
+                self.toast(if self.turbo_latch {
+                    t("Turbo on")
+                } else {
+                    t("Turbo off")
+                });
+            }
+            _ => {}
         }
     }
 
@@ -665,21 +703,35 @@ impl App {
         if let Some(action) = self.pad_rebinding {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 self.pad_rebinding = None;
+            } else if ctx.input(|i| i.key_pressed(Key::Delete)) {
+                self.cfg.pad.clear(action);
+                if let Some(e) = &self.emu
+                    && let Ok(mut m) = e.shared.pad_map.lock()
+                {
+                    *m = self.cfg.pad.clone();
+                }
+                self.pad_rebinding = None;
             } else {
                 let pressed = match &self.emu {
                     Some(e) => input::PadButton::from_code(e.shared.pad_last.swap(0, Relaxed)),
                     None => polled,
                 };
                 if let Some(b) = pressed {
-                    let other = self.cfg.pad.set(action, b);
+                    let result = self.cfg.pad.set(action, b);
                     if let Some(e) = &self.emu
                         && let Ok(mut m) = e.shared.pad_map.lock()
                     {
                         *m = self.cfg.pad.clone();
                     }
                     self.pad_rebinding = None;
-                    if let Some(o) = other {
-                        self.toast(tf("{0} swapped with {1}", &[&b.name(), &o.label()]));
+                    match result {
+                        Ok(Some(o)) => {
+                            self.toast(tf("{0} swapped with {1}", &[&b.name(), &o.label()]));
+                        }
+                        Ok(None) => {}
+                        Err(o) => {
+                            self.toast(tf("{0} is already used by {1}", &[&b.name(), &o.label()]));
+                        }
                     }
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(50));
@@ -771,48 +823,35 @@ impl App {
         });
         if let Some(e) = &self.emu {
             e.shared.keys.store(mask, Relaxed);
+            let pad = if self.pad_rebinding.is_some() {
+                0
+            } else {
+                e.shared.pad_held.load(Relaxed)
+            };
+            let pad_holds = |a| {
+                input::PAD_HOTKEYS
+                    .iter()
+                    .position(|x| *x == a)
+                    .is_some_and(|i| pad >> i & 1 != 0)
+            };
             e.shared.tilt_x.store(tilt.0, Relaxed);
             e.shared.tilt_y.store(tilt.1, Relaxed);
+            let turbo_held = turbo_held || pad_holds(Action::TurboHold);
             let speed = if turbo_held || self.tab_held || self.turbo_latch {
                 self.cfg.turbo_speed
             } else {
                 1
             };
             e.shared.speed.store(speed, Relaxed);
-            e.shared.rewinding.store(rewind_held && !ctrl, Relaxed);
+            let rewind_held = (rewind_held && !ctrl) || pad_holds(Action::Rewind);
+            e.shared.rewinding.store(rewind_held, Relaxed);
         }
         if ctx.input(|i| i.key_pressed(Key::O)) && ctrl {
             self.pick_rom(ctx);
         }
         if !ctrl {
             for action in pressed {
-                match action {
-                    Action::Pause => self.toggle_pause(),
-                    Action::FrameAdvance => self.send(Cmd::StepFrame),
-                    Action::Reset => self.send(Cmd::Reset),
-                    Action::SaveState => self.send(Cmd::SaveState(self.slot)),
-                    Action::LoadState => self.send(Cmd::LoadState(self.slot)),
-                    Action::Fullscreen => self.set_fullscreen(ctx, !self.fullscreen),
-                    Action::Screenshot => self.send(Cmd::Screenshot(screenshot_dir())),
-                    Action::Record => self.toggle_recording(),
-                    Action::Mic => self.toggle_mic(),
-                    Action::Mute => self.set_muted(!self.cfg.muted),
-                    Action::ColorCorrection => self.set_color(!self.cfg.color_correction),
-                    Action::FrameBlend => self.set_blend(!self.cfg.frame_blend),
-                    Action::Cheats => self.toggle_cheats(),
-                    Action::LightDown => self.change_light(-1),
-                    Action::LightUp => self.change_light(1),
-                    Action::SidePanel => self.cfg.show_side_panel = !self.cfg.show_side_panel,
-                    Action::TurboToggle => {
-                        self.turbo_latch = !self.turbo_latch;
-                        self.toast(if self.turbo_latch {
-                            t("Turbo on")
-                        } else {
-                            t("Turbo off")
-                        });
-                    }
-                    _ => {}
-                }
+                self.run_shortcut(ctx, action);
             }
         }
         for k in fixed {
@@ -2590,7 +2629,9 @@ impl App {
                             self.rebinding = if waiting { None } else { Some(*action) };
                             self.pad_rebinding = None;
                         }
-                        if group == 0 {
+                        if !input::PadMap::bindable(*action) {
+                            ui.label("");
+                        } else {
                             let pad_waiting = self.pad_rebinding == Some(*action);
                             let pad_text = if pad_waiting {
                                 t("Press pad…").to_owned()
@@ -2669,7 +2710,7 @@ impl App {
         );
         ui.label(
             RichText::new(t(
-                "Gamepad: the second column is for your pad. Click it, then press the new button on the pad. The left stick always acts as the D-pad.",
+                "Gamepad: the second column is for your pad. Click it, then press the new button on the pad; Delete leaves a shortcut without one. The left stick always acts as the D-pad.",
             ))
             .small()
             .color(MUTED),

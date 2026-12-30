@@ -225,7 +225,7 @@ mod tests {
         use crate::keymap::Action;
         let mut c = Config::default();
         assert!(!c.to_text().contains("pad_"), "defaults are not written");
-        c.pad.set(Action::A, PadButton::North);
+        c.pad.set(Action::A, PadButton::North).unwrap();
         let back = Config::parse(&c.to_text());
         assert_eq!(back.pad.get(Action::A), Some(PadButton::North));
         assert_eq!(back.pad, c.pad);

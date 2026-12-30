@@ -134,27 +134,59 @@ impl PadButton {
     }
 }
 
-/// Przypisanie przycisków pada do 10 przycisków konsoli (kolejność jak `Action::ALL`).
-/// Jak przy klawiszach: zajęty przycisk zamienia się miejscami, więc nic nie zostaje bez przypisania.
+/// Skróty emulatora, które można przypisać do pada (mogą też zostać bez przycisku).
+pub const PAD_HOTKEYS: [Action; 7] = [
+    Action::TurboHold,
+    Action::Rewind,
+    Action::TurboToggle,
+    Action::Pause,
+    Action::SaveState,
+    Action::LoadState,
+    Action::Screenshot,
+];
+
+/// Domyślnie zajęte są tylko spusty, których GBA nie ma – reszta mogłaby przeszkadzać w grze.
+fn default_hotkey(a: Action) -> Option<PadButton> {
+    match a {
+        Action::TurboHold => Some(PadButton::RightTrigger2),
+        Action::Rewind => Some(PadButton::LeftTrigger2),
+        _ => None,
+    }
+}
+
+/// Przypisanie przycisków pada: 10 przycisków konsoli (kolejność jak `Action::ALL`) i skróty z
+/// [`PAD_HOTKEYS`]. Jak przy klawiszach: zajęty przycisk zamienia się miejscami, a każdy przycisk
+/// konsoli zawsze coś ma.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PadMap {
     btn: [PadButton; Action::CONSOLE_BUTTONS],
+    hot: [Option<PadButton>; PAD_HOTKEYS.len()],
 }
 
 impl Default for PadMap {
     fn default() -> Self {
         Self {
             btn: std::array::from_fn(|i| PadButton::default_for(Action::ALL[i])),
+            hot: std::array::from_fn(|i| default_hotkey(PAD_HOTKEYS[i])),
         }
     }
 }
 
 impl PadMap {
     pub fn get(&self, a: Action) -> Option<PadButton> {
-        Self::slot(a).map(|i| self.btn[i])
+        match (Self::slot(a), Self::hot_slot(a)) {
+            (Some(i), _) => Some(self.btn[i]),
+            (None, Some(i)) => self.hot[i],
+            (None, None) => None,
+        }
     }
 
-    /// Indeks przycisku konsoli; `None` dla skrótów emulatora (te nie mają odpowiednika na padzie).
+    /// Czy tę akcję da się przypisać do pada.
+    pub fn bindable(a: Action) -> bool {
+        Self::slot(a).is_some() || Self::hot_slot(a).is_some()
+    }
+
+    /// Indeks przycisku konsoli; `None` dla skrótów emulatora.
     fn slot(a: Action) -> Option<usize> {
         Action::ALL
             .iter()
@@ -162,30 +194,76 @@ impl PadMap {
             .position(|x| *x == a)
     }
 
-    /// Przypisuje przycisk pada; zwraca akcję, z którą się zamienił (jeśli była).
-    /// Dla skrótów emulatora nic nie robi.
-    pub fn set(&mut self, a: Action, b: PadButton) -> Option<Action> {
-        let i = Self::slot(a)?;
-        let old = self.btn[i];
-        let other = (0..self.btn.len()).find(|j| *j != i && self.btn[*j] == b);
-        if let Some(j) = other {
-            self.btn[j] = old;
+    fn hot_slot(a: Action) -> Option<usize> {
+        PAD_HOTKEYS.iter().position(|x| *x == a)
+    }
+
+    fn holder(&self, b: PadButton) -> Option<Action> {
+        let console = self
+            .btn
+            .iter()
+            .position(|x| *x == b)
+            .map(|i| Action::ALL[i]);
+        console.or_else(|| {
+            let i = self.hot.iter().position(|x| *x == Some(b))?;
+            Some(PAD_HOTKEYS[i])
+        })
+    }
+
+    fn put(&mut self, a: Action, b: Option<PadButton>) {
+        if let Some(i) = Self::slot(a) {
+            if let Some(b) = b {
+                self.btn[i] = b;
+            }
+        } else if let Some(i) = Self::hot_slot(a) {
+            self.hot[i] = b;
         }
-        self.btn[i] = b;
-        other.map(|j| Action::ALL[j])
+    }
+
+    /// Przypisuje przycisk pada; zwraca akcję, z którą się zamienił (jeśli była). `Err` z
+    /// właścicielem przycisku oznacza odmowę: pusty skrót nie może zabrać przycisku konsoli,
+    /// bo ta zostałaby bez niczego. Dla akcji spoza pada nic nie robi.
+    pub fn set(&mut self, a: Action, b: PadButton) -> Result<Option<Action>, Action> {
+        if !Self::bindable(a) {
+            return Ok(None);
+        }
+        let old = self.get(a);
+        let other = self.holder(b).filter(|o| *o != a);
+        if let Some(o) = other {
+            if Self::slot(o).is_some() && old.is_none() {
+                return Err(o);
+            }
+            self.put(o, old);
+        }
+        self.put(a, Some(b));
+        Ok(other)
+    }
+
+    /// Zostawia skrót bez przycisku (przycisków konsoli nie da się opróżnić).
+    pub fn clear(&mut self, a: Action) {
+        if let Some(i) = Self::hot_slot(a) {
+            self.hot[i] = None;
+        }
     }
 
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
 
-    /// Wiersze `pad_<id>=<przycisk>` do pliku ustawień (tylko zmienione względem domyślnych).
+    /// Wiersze `pad_<id>=<przycisk>` do pliku ustawień (tylko zmienione względem domyślnych);
+    /// `none` to skrót celowo bez przycisku.
     pub fn to_lines(&self) -> String {
         let mut out = String::new();
         for (i, b) in self.btn.iter().enumerate() {
             let a = Action::ALL[i];
             if *b != PadButton::default_for(a) {
                 out += &format!("pad_{}={}\n", a.id(), b.name());
+            }
+        }
+        for (i, b) in self.hot.iter().enumerate() {
+            let a = PAD_HOTKEYS[i];
+            if *b != default_hotkey(a) {
+                out += &format!("pad_{}={}\n", a.id(), b.map_or("none", PadButton::name));
             }
         }
         out
@@ -196,18 +274,41 @@ impl PadMap {
         let Some(id) = key.strip_prefix("pad_") else {
             return false;
         };
-        let (Some(a), Some(b)) = (
-            Action::ALL
-                .iter()
-                .take(Action::CONSOLE_BUTTONS)
-                .copied()
-                .find(|a| a.id() == id),
-            PadButton::from_name(value),
-        ) else {
+        let Some(a) = Action::ALL
+            .into_iter()
+            .find(|a| a.id() == id && Self::bindable(*a))
+        else {
             return false;
         };
-        self.set(a, b);
+        if value == "none" {
+            self.clear(a);
+            return true;
+        }
+        let Some(b) = PadButton::from_name(value) else {
+            return false;
+        };
+        // Skrót nie może przestawić przycisku konsoli (taki wiersz nie powstaje przy zapisie).
+        if Self::hot_slot(a).is_some() && self.holder(b).is_some_and(|o| Self::slot(o).is_some()) {
+            return false;
+        }
+        // Przycisk konsoli ma pierwszeństwo przed skrótem: ustawienia sprzed skrótów na padzie
+        // (np. L na L2) mają działać jak dotąd, a skrót po prostu traci przycisk.
+        if Self::slot(a).is_some()
+            && let Some(o) = self.holder(b)
+        {
+            self.clear(o);
+        }
+        let _ = self.set(a, b);
         true
+    }
+
+    /// Skróty wciśnięte na padzie: bit `i` = `PAD_HOTKEYS[i]`.
+    fn hotkey_mask(&self, pressed: impl Fn(PadButton) -> bool) -> u16 {
+        self.hot
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.is_some_and(&pressed))
+            .fold(0, |acc, (i, _)| acc | 1 << i)
     }
 
     /// Maska przycisków GBA dla zbioru wciśniętych przycisków pada.
@@ -328,6 +429,14 @@ impl Pads {
             .unwrap_or_default()
     }
 
+    /// Wciśnięte skróty (bity jak w [`PAD_HOTKEYS`]) na którymkolwiek kontrolerze.
+    pub fn hotkeys(&self, map: &PadMap) -> u16 {
+        let Some(g) = &self.gilrs else { return 0 };
+        g.gamepads().fold(0, |acc, (_, pad)| {
+            acc | map.hotkey_mask(|b| pad.is_pressed(b.to_gilrs()))
+        })
+    }
+
     /// Przechył z prawej gałki (w prawo i w dół dodatnie) – największe wychylenie z padów.
     pub fn tilt(&self) -> (i16, i16) {
         let mut out = (0i16, 0i16);
@@ -405,26 +514,84 @@ mod tests {
     #[test]
     fn taking_a_used_button_swaps_the_two_actions() {
         let mut m = PadMap::default();
-        assert_eq!(m.set(Action::A, PadButton::South), Some(Action::B));
+        assert_eq!(m.set(Action::A, PadButton::South), Ok(Some(Action::B)));
         assert_eq!(m.get(Action::A), Some(PadButton::South));
         assert_eq!(m.get(Action::B), Some(PadButton::East));
         assert_eq!(m.mask(|b| b == PadButton::South), key::A);
     }
 
     #[test]
-    fn free_button_just_replaces_and_shortcuts_are_ignored() {
+    fn free_button_just_replaces_and_unbindable_actions_are_ignored() {
         let mut m = PadMap::default();
-        assert_eq!(m.set(Action::A, PadButton::North), None);
+        assert_eq!(m.set(Action::A, PadButton::North), Ok(None));
         assert_eq!(m.get(Action::A), Some(PadButton::North));
-        assert_eq!(m.set(Action::Pause, PadButton::North), None);
-        assert_eq!(m.get(Action::Pause), None);
+        assert_eq!(m.set(Action::Reset, PadButton::West), Ok(None));
+        assert_eq!(m.get(Action::Reset), None);
+        assert!(!PadMap::bindable(Action::Reset));
+    }
+
+    #[test]
+    fn shortcuts_default_to_the_spare_triggers() {
+        let m = PadMap::default();
+        assert_eq!(m.get(Action::TurboHold), Some(PadButton::RightTrigger2));
+        assert_eq!(m.get(Action::Rewind), Some(PadButton::LeftTrigger2));
+        assert_eq!(m.get(Action::SaveState), None);
+        let bit = |a| 1u16 << PAD_HOTKEYS.iter().position(|x| *x == a).unwrap();
+        assert_eq!(
+            m.hotkey_mask(|b| b == PadButton::LeftTrigger2),
+            bit(Action::Rewind)
+        );
+        assert_eq!(m.hotkey_mask(|b| b == PadButton::East), 0);
+        assert_eq!(m.mask(|b| b == PadButton::LeftTrigger2), 0);
+    }
+
+    #[test]
+    fn empty_shortcut_cannot_steal_a_console_button() {
+        let mut m = PadMap::default();
+        assert_eq!(m.set(Action::SaveState, PadButton::East), Err(Action::A));
+        assert!(m.is_default());
+        // Skrót z przyciskiem zamienia się z konsolą: A dostaje dawny przycisk turbo.
+        assert_eq!(
+            m.set(Action::TurboHold, PadButton::East),
+            Ok(Some(Action::A))
+        );
+        assert_eq!(m.get(Action::A), Some(PadButton::RightTrigger2));
+        assert_eq!(m.get(Action::TurboHold), Some(PadButton::East));
+        // Między skrótami wolno też zabierać „na pusto”.
+        assert_eq!(
+            m.set(Action::Pause, PadButton::LeftTrigger2),
+            Ok(Some(Action::Rewind))
+        );
+        assert_eq!(m.get(Action::Rewind), None);
+    }
+
+    #[test]
+    fn shortcut_settings_round_trip_and_old_files_keep_their_layout() {
+        let mut m = PadMap::default();
+        m.set(Action::SaveState, PadButton::North).unwrap();
+        m.clear(Action::Rewind);
+        m.set(Action::A, PadButton::West).unwrap();
+        let mut back = PadMap::default();
+        for line in m.to_lines().lines() {
+            let (key, value) = line.split_once('=').unwrap();
+            assert!(back.parse_line(key, value), "{line}");
+        }
+        assert_eq!(back, m);
+
+        // Plik sprzed skrótów: L przeniesione na L2 (wtedy wolny).
+        let mut old = PadMap::default();
+        assert!(old.parse_line("pad_l", "L2"));
+        assert_eq!(old.get(Action::L), Some(PadButton::LeftTrigger2));
+        assert_eq!(old.get(Action::Rewind), None, "skrót ustępuje");
+        assert!(!old.parse_line("pad_reset", "North"));
+        assert!(!old.parse_line("pad_save_state", "??"));
     }
 
     #[test]
     fn round_trips_through_settings_lines() {
         let mut m = PadMap::default();
-        m.set(Action::A, PadButton::West);
-        m.set(Action::L, PadButton::LeftTrigger2);
+        m.set(Action::A, PadButton::West).unwrap();
+        m.set(Action::L, PadButton::LeftTrigger2).unwrap();
         let mut back = PadMap::default();
         for line in m.to_lines().lines() {
             let (k, v) = line.split_once('=').unwrap();
@@ -436,7 +603,9 @@ mod tests {
     #[test]
     fn garbage_lines_are_ignored() {
         let mut m = PadMap::default();
-        assert!(!m.parse_line("pad_pause", "South"));
+        assert!(!m.parse_line("pad_reset", "South"));
+        assert!(!m.parse_line("pad_pause", "South"), "przycisk konsoli");
+        assert!(!m.parse_line("pad_rewind", "South"));
         assert!(!m.parse_line("pad_a", "Banana"));
         assert!(!m.parse_line("key_a", "South"));
         assert!(m.is_default());

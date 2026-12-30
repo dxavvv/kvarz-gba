@@ -105,6 +105,8 @@ Keyboard or gamepad. Default keyboard layout: arrows = D-pad, `X` = A, `Z` = B, 
 | `F1` | side panel |
 | `Ctrl+O` | open ROM |
 
+On a gamepad `R2` holds turbo and `L2` rewinds; save / load state, pause, turbo toggle and screenshot can be assigned in the same window (`Delete` clears an assignment).
+
 <details>
 <summary><b>Command-line options</b></summary>
 
