@@ -17,7 +17,8 @@ env:
 jobs:
   macos:
     name: macos-arm64
-    runs-on: macos-latest
+    # Apple Silicon runners were not being assigned (capacity), so cross-compile on Intel.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - name: Which release
@@ -27,12 +28,15 @@ jobs:
           ref: ${{ env.TAG }}
           path: src
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release -p kvarz-desktop
+        with:
+          targets: aarch64-apple-darwin
+      - run: cargo build --release -p kvarz-desktop --target aarch64-apple-darwin
         working-directory: src
       - name: Package
         run: |
           mkdir -p dist/kvarz
-          cp src/target/release/kvarz src/README.md src/LICENSE dist/kvarz/
+          lipo -info src/target/aarch64-apple-darwin/release/kvarz | grep arm64
+          cp src/target/aarch64-apple-darwin/release/kvarz src/README.md src/LICENSE dist/kvarz/
           tar -C dist -czf kvarz-macos-arm64.tar.gz kvarz
       - name: Attach to the release
         env:
