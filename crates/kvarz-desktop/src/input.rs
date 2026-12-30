@@ -616,4 +616,38 @@ mod tests {
             assert_eq!(PadButton::from_gilrs(b.to_gilrs()), Some(b));
         }
     }
+
+    /// Każdy układ, który da się wyklikać, musi po zapisie i wczytaniu wrócić identyczny.
+    #[test]
+    fn any_clicked_layout_survives_saving_and_loading() {
+        let mut state = 0x9E37_79B9u32;
+        let mut next = move |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as usize % n
+        };
+        let actions: Vec<Action> = Action::ALL
+            .into_iter()
+            .filter(|a| PadMap::bindable(*a))
+            .collect();
+        for round in 0..20_000 {
+            let mut map = PadMap::default();
+            for _ in 0..next(30) + 1 {
+                let a = actions[next(actions.len())];
+                if next(5) == 0 {
+                    map.clear(a);
+                } else {
+                    let _ = map.set(a, PadButton::ALL[next(PadButton::ALL.len())]);
+                }
+            }
+            let text = map.to_lines();
+            let mut loaded = PadMap::default();
+            for line in text.lines() {
+                let (key, value) = line.split_once('=').unwrap();
+                loaded.parse_line(key, value);
+            }
+            assert_eq!(loaded, map, "runda {round}:\n{text}");
+        }
+    }
 }
