@@ -3312,11 +3312,11 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-/// Żaden przycisk nie może przechwycić klawiatury: po kliknięciu egui daje mu fokus, a wtedy
-/// Spacja „klika" go ponownie, a Tab przeskakuje po kontrolkach zamiast włączać turbo. Pola
 /// Wychylenie czujnika od klawisza (z 1000): wyraźne, ale nie maksymalne.
 const KEY_TILT: i16 = 700;
 
+/// Żaden przycisk nie może przechwycić klawiatury: po kliknięciu egui daje mu fokus, a wtedy
+/// Spacja „klika" go ponownie, a Tab przeskakuje po kontrolkach zamiast włączać turbo. Pola
 /// tekstowe fokus zachowują, inaczej nie dałoby się w nich pisać.
 fn release_focus_from_buttons(ctx: &egui::Context) {
     if let Some(id) = ctx.memory(|m| m.focused())
