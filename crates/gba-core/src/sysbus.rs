@@ -113,6 +113,16 @@ pub struct SysBus {
     in_dma: bool,
     dma_pending: u8,
     dma_sound_pending: [bool; 2],
+    /// Do kiedy trwa ostatni transfer kanału (w cyklach od startu). Liczymy go od razu w całości,
+    /// więc to tu widać, że zdarzenie PPU wypadło jeszcze w jego trakcie.
+    dma_busy_until: [u64; 4],
+    /// Ustawiane, gdy jedno nadrabianie cykli trwa już dłużej niż klatkę: kanały wyzwalające się
+    /// nawzajem dokładałyby pracy bez końca i `run_frame` nigdy by nie wrócił.
+    dma_hold: bool,
+    /// Ile cykli PPU ma jeszcze do nadrobienia względem `now`.
+    ppu_lag: u64,
+    /// Trwa obsługa zaległych wyzwoleń – kolejne nie mogą już ruszać z jej wnętrza.
+    dma_draining: bool,
     /// Ostatnio pobrany opcod: tyle zwraca odczyt spod nieużywanego adresu (open bus).
     open_bus: u32,
     /// Czy warunek przerwania klawiatury jest spełniony (przerwanie wywołuje zbocze narastające).
@@ -173,6 +183,10 @@ impl SysBus {
             dma_due: 0,
             dma_pending: 0,
             dma_sound_pending: [false; 2],
+            dma_draining: false,
+            dma_busy_until: [0; 4],
+            ppu_lag: 0,
+            dma_hold: false,
             irq_age: 0,
             irq_raw: false,
             now: 0,
@@ -243,10 +257,15 @@ impl SysBus {
     /// Przesuwa zegar peryferiów o wszystkie zebrane cykle (także te, które
     /// DMA dolicza w trakcie).
     pub fn sync(&mut self) {
+        let held = self.dma_hold;
+        let mut spent = 0u64;
         while self.cycles > 0 {
             let c = std::mem::take(&mut self.cycles);
+            spent += u64::from(c);
+            self.dma_hold |= spent > u64::from(CYCLES_LINE) * u64::from(LINES_TOTAL);
             self.advance(c);
         }
+        self.dma_hold = held;
         self.deadline = 0; // stan peryferiów się zmienił: próg liczymy od nowa w `sync_if_due`
     }
 
@@ -479,11 +498,13 @@ impl SysBus {
 
     fn advance_ppu(&mut self, cycles: u32) {
         let mut left = cycles;
+        self.ppu_lag += u64::from(cycles);
         while left > 0 {
             let boundary = Self::next_ppu_event(self.ppu.cycle);
             let step = left.min(boundary - self.ppu.cycle);
             self.ppu.cycle += step;
             left -= step;
+            self.ppu_lag -= u64::from(step);
             match self.ppu.cycle {
                 Ppu::LATCH_CYCLE => self.ppu.latch_dispcnt(&self.io),
                 CYCLES_VISIBLE => self.enter_hblank(),
@@ -719,12 +740,21 @@ impl SysBus {
 
     /// Uruchamia kanały czekające na dane zdarzenie (1 = VBlank, 2 = HBlank).
     fn dma_trigger(&mut self, timing: u16) {
+        if self.dma_hold {
+            return;
+        }
         if self.in_dma {
             self.dma_pending |= 1 << timing; // trwa inny transfer – kanał ruszy po jego końcu
             return;
         }
+        let at = self.now - self.ppu_lag;
         for ch in 0..4 {
-            if self.dma[ch].active && (self.dma_control(ch) >> 12) & 3 == timing {
+            // Wyzwolenie w trakcie własnego transferu przepada, jak na sprzęcie. Bez tego DMA
+            // dłuższe niż linia odpalałoby się na własnych zaległych cyklach bez końca.
+            if self.dma[ch].active
+                && (self.dma_control(ch) >> 12) & 3 == timing
+                && at >= self.dma_busy_until[ch]
+            {
                 self.run_dma(ch, false);
             }
         }
@@ -747,9 +777,25 @@ impl SysBus {
         }
     }
 
-    /// Uruchamia kanały, których wyzwolenie przyszło w trakcie innego transferu.
-    fn run_pending_dma(&mut self) {
+    /// Uruchamia kanały, których wyzwolenie przyszło w trakcie innego transferu (`finished`).
+    fn run_pending_dma(&mut self, finished: usize) {
         let pending = std::mem::take(&mut self.dma_pending);
+        if self.dma_draining {
+            // Transfer dłuższy niż linia dostaje nowe wyzwolenie, zanim skończy – wywoływany od
+            // razu z wnętrza siebie przepełniłby stos. Zaległe kanały czekają więc do
+            // następnego dostępu CPU; ten, który właśnie skończył, na następne zdarzenie.
+            for ch in (0..4).filter(|&ch| ch != finished) {
+                let timing = (self.dma_control(ch) >> 12) & 3;
+                if self.dma[ch].active && pending >> timing & 1 != 0 {
+                    self.dma_armed |= 1 << ch;
+                    self.dma_due = self.now + self.cycles as u64 + 1;
+                }
+            }
+            // O dane dla dźwięku FIFO poprosi ponownie samo.
+            self.dma_sound_pending = [false; 2];
+            return;
+        }
+        self.dma_draining = true;
         for timing in 1..=2u16 {
             if pending >> timing & 1 != 0 {
                 self.dma_trigger(timing);
@@ -760,6 +806,7 @@ impl SysBus {
                 self.dma_sound_request(fifo);
             }
         }
+        self.dma_draining = false;
     }
 
     /// Odczyt źródła przez DMA. Adresy poniżej 0x02000000 (BIOS) są dla DMA nieczytelne:
@@ -824,6 +871,8 @@ impl SysBus {
             ..
         } = self.dma[ch];
         let n = if sound { 4 } else { count };
+        let began = self.now + self.cycles as u64;
+        let began_on_screen = began - self.ppu_lag;
 
         if ch == 3 && (src >> 24 == 0xD || dst >> 24 == 0xD) {
             self.cart.eeprom_dma_hint(count);
@@ -896,7 +945,8 @@ impl SysBus {
         }
         self.in_dma = false;
         self.cycles += 1;
-        self.run_pending_dma();
+        self.dma_busy_until[ch] = began_on_screen + (self.now + self.cycles as u64 - began);
+        self.run_pending_dma(ch);
 
         if ctl & 0x4000 != 0 {
             self.if_ |= IRQ_DMA0 << ch;
@@ -1706,6 +1756,7 @@ impl Snapshot for SysBus {
         self.pf_head = r.u32();
         self.pf_len = r.u32().min(PREFETCH_CAPACITY);
         self.pf_acc = r.u32();
+        self.dma_busy_until = [0; 4]; // czas mógł się cofnąć (przewijanie)
         self.ppu.load(r);
         self.apu.load(r);
         self.cart.load(r);

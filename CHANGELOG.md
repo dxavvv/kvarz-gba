@@ -9,6 +9,7 @@
 * Accuracy: the carry flag after multiply instructions now matches real hardware (all 72 multiply tests of mgba-suite pass, up from 52).
 * Accuracy: a read from unmapped memory right after a DMA transfer now sees the value DMA left on the bus.
 * Accuracy: the built-in BIOS takes as long as the real one in `Div`, `Sqrt` and `ArcTan` (it used to be the same for any argument), and every BIOS call now costs more or less depending on where it's made from.
+* Fixed: a DMA set up to run on every H-blank and longer than a scanline (buggy homebrew, a bad cheat) crashed or froze the emulator.
 
 ## 0.2.1
 
