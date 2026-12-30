@@ -200,6 +200,12 @@ impl Parser {
             cheat.value_step = first >> 16;
             cheat.count = first as u16;
             cheat.addr_step = second;
+            // Koniec serii też musi leżeć w dozwolonej pamięci – inaczej literówka w kroku
+            // mogłaby np. nadpisać zapis gry.
+            let steps = u64::from(cheat.count.saturating_sub(1));
+            if u64::from(cheat.addr) + steps * u64::from(cheat.addr_step) >= 0x0800_0000 {
+                return Err("the type 4 series runs outside writable memory".into());
+            }
             self.push(cheat);
             return Ok(());
         }
@@ -356,6 +362,12 @@ mod tests {
                 .unwrap_err()
                 .contains("needs a second line")
         );
+        assert!(
+            parse("47FF0000 0001\n00000003 8000")
+                .unwrap_err()
+                .contains("runs outside")
+        );
+        assert!(parse("47FF0000 0001\n00000002 8000").is_ok());
         assert!(
             parse("42000100 0001\n02000100 000000FF")
                 .unwrap_err()
