@@ -130,7 +130,7 @@ On a gamepad `R2` holds turbo and `L2` rewinds; save / load state, pause, turbo 
 Cheats can be edited in the window (*Tools → Cheat codes*, saved as `<rom>.cht`). Cheat files: one code per line, comments after `#`, `;` or `//`. Two formats, told apart by their length:
 
 * **CodeBreaker**, unencrypted (8+4 hex digits, e.g. `82025840 0044`): writes (`3`, `8`), OR / AND / add (`2`, `6`, `E`), series (`4`), conditions (`7`, `A`, `B`, `C`, `F`) and *while these buttons are held* (`D0000020`). Enable codes (`0`, `1`) are skipped. Byte lists (`5`) and encrypted codes (`9`) are not supported and reported as an error.
-* **GameShark / Action Replay** (8+8), pasted encrypted the way they are usually published: GameShark v1/v2 (writes, `D` and `E` conditions) and Action Replay v3 (writes and fills, pointer writes, add, slides, I/O writes, conditions with `ELSE` / `ENDIF`). Which device a line belongs to is detected from its contents. Decrypted GameShark codes work too: `0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 16-bit, `2AAAAAAA VVVVVVVV` 32-bit. ROM patches (such as "walk through walls"), `DEADFACE` re-seeding and device buttons are not supported.
+* **GameShark / Action Replay** (8+8), pasted encrypted the way they are usually published: GameShark v1/v2 (writes, `D` and `E` conditions) and Action Replay v3 (writes and fills, pointer writes, add, slides, I/O writes, conditions with `ELSE` / `ENDIF`) and the ROM patches of both (such as "walk through walls"), undone when cheats are switched off. Which device a line belongs to is detected from its contents. Decrypted GameShark codes work too: `0AAAAAAA 000000VV` 8-bit, `1AAAAAAA 0000VVVV` 16-bit, `2AAAAAAA VVVVVVVV` 32-bit. `DEADFACE` re-seeding and device buttons are not supported.
 
 </details>
 

@@ -5,7 +5,7 @@
 * Gamepad shortcuts: `R2` holds turbo and `L2` rewinds out of the box; save / load state, pause, turbo toggle and screenshot can be assigned in *Help → Controls*.
 * Cartridge sensors: the gyro of *WarioWare: Twisted!*, the tilt sensor of *Yoshi Topsy-Turvy* / *Koro Koro Puzzle* (`J` `L` `I` `K` or the right stick) and the sunlight sensor of *Boktai* (`[` `]`).
 * Cheats: unencrypted CodeBreaker codes (`82025840 0044`), including conditions, button combinations and series.
-* Cheats: encrypted GameShark and Action Replay codes work as they are published, no converting needed. ROM patch codes and encrypted CodeBreaker codes are still not supported.
+* Cheats: encrypted GameShark and Action Replay codes work as they are published, no converting needed. This includes ROM patches such as "walk through walls". Encrypted CodeBreaker codes are still not supported.
 * Accuracy: the carry flag after multiply instructions now matches real hardware (all 72 multiply tests of mgba-suite pass, up from 52).
 * Accuracy: a read from unmapped memory right after a DMA transfer now sees the value DMA left on the bus.
 * Accuracy: the built-in BIOS takes as long as the real one in `Div`, `Sqrt` and `ArcTan` (it used to be the same for any argument), and every BIOS call now costs more or less depending on where it's made from.

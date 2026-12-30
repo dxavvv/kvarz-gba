@@ -131,7 +131,8 @@ impl Parser {
                 self.guard(number, condition, Some(a >> 16 & 0xFF));
             }
             3 => return Err("multi-address codes (type 3) aren't supported".into()),
-            6 => return Err("ROM patch codes aren't supported".into()),
+            // `60aaaaaa y000xxxx`: łatka ROM-u (`y` mówi tylko, kiedy urządzenie ją włączało).
+            6 if a >> 24 == 0x60 => self.rom_patch(a, v)?,
             _ => {
                 let cheat = Cheat::decode(a, v)?;
                 self.push(cheat);
@@ -174,7 +175,11 @@ impl Parser {
                     let addr = ar_address(v);
                     self.pending = Some((Pending::Slide { addr, width }, number));
                 }
-                _ => return Err("ROM patch codes aren't supported".into()),
+                // Cztery „gniazda” łatek ROM-u; numer półsłowa w tej linii, wartość w następnej.
+                0x18 | 0x1A | 0x1C | 0x1E => {
+                    self.pending = Some((Pending::RomPatch { addr: v }, number));
+                }
+                _ => return Err("unsupported Action Replay code".into()),
             }
             return Ok(());
         }
@@ -330,9 +335,22 @@ mod tests {
             (u32::from_le_bytes(*b"BPEE"), GAME_ID)
         );
         assert_eq!(parse("D8BAE4D9 4864DCE5\nA86CDBA5 19BA49B3"), Ok(vec![]));
-        // „Chodzenie przez ściany” to łatka ROM-u.
+        // „Chodzenie przez ściany” (FireRed) to łatka ROM-u: instrukcja Thumb `mov r1, #0`.
         let walls = "509197D3 542975F4\n78DA95DF 44018CB4";
-        assert!(parse(walls).unwrap_err().contains("ROM patch"));
+        assert_eq!(
+            parse(walls),
+            Ok(vec![Cheat::new(0x0805_8E2E, 0x2100, Width::Half)])
+        );
+        assert!(parse(walls).unwrap()[0].is_rom_patch());
+    }
+
+    #[test]
+    fn rom_patches_from_both_devices() {
+        let patch = [Cheat::new(0x0800_0200, 0xBEEF, Width::Half)];
+        assert_eq!(parse(&gs(&[(0x6000_0100, 0x1000_BEEF)])).unwrap(), patch);
+        assert_eq!(parse(&ar(&[(0, 0x1A00_0100), (0xBEEF, 0)])).unwrap(), patch);
+        let guarded = ar(&[(0x8A20_0100, 5), (0, 0x1800_0100), (1, 0)]);
+        assert!(parse(&guarded).unwrap_err().contains("conditional"));
     }
 
     #[test]
@@ -476,6 +494,10 @@ mod tests {
             };
             for cheat in parse(&text).unwrap_or_default() {
                 accepted += 1;
+                if cheat.is_rom_patch() {
+                    assert!(cheat.addr < 0x0A00_0000, "{text}: {cheat:?}");
+                    continue;
+                }
                 let steps = u64::from(cheat.count.saturating_sub(1));
                 let end = u64::from(cheat.addr) + steps * u64::from(cheat.addr_step);
                 assert!(

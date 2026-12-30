@@ -42,6 +42,8 @@ pub struct Gba {
     pub bus: SysBus,
     /// Kody oszustw wykonywane na początku każdej klatki (nie są częścią save state'u).
     cheats: Vec<Cheat>,
+    /// Co było w ROM-ie przed łatkami z kodów: (przesunięcie, bajty).
+    patched: Vec<(usize, [u8; 2])>,
 }
 
 impl Gba {
@@ -62,6 +64,7 @@ impl Gba {
             cpu,
             bus,
             cheats: Vec::new(),
+            patched: Vec::new(),
         }
     }
 
@@ -103,6 +106,20 @@ impl Gba {
 
     /// Ustawia kody oszustw (pusta lista je wyłącza).
     pub fn set_cheats(&mut self, cheats: Vec<Cheat>) {
+        // Łatki poprzednich kodów cofamy od ostatniej, bo mogły trafić w to samo miejsce.
+        while let Some((offset, old)) = self.patched.pop() {
+            self.bus.cart.patch_rom(offset, old);
+        }
+        for cheat in cheats.iter().filter(|c| c.is_rom_patch()) {
+            let offset = (cheat.addr - 0x0800_0000) as usize;
+            if let Some(old) = self
+                .bus
+                .cart
+                .patch_rom(offset, (cheat.value as u16).to_le_bytes())
+            {
+                self.patched.push((offset, old));
+            }
+        }
         self.cheats = cheats;
     }
 

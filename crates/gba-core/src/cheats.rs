@@ -182,9 +182,15 @@ impl Cheat {
         }
     }
 
+    /// Łatka ROM-u (np. „chodzenie przez ściany”): nie pisze do pamięci co klatkę, tylko
+    /// podmienia półsłowo w kartridżu na czas działania kodów (robi to `Gba::set_cheats`).
+    pub fn is_rom_patch(&self) -> bool {
+        self.addr >> 24 >= 8
+    }
+
     /// Wykonuje kod (jeśli spełnione są jego warunki).
     pub fn apply<B: Bus>(&self, bus: &mut B) {
-        if !self.conditions.iter().all(|c| c.holds(bus)) {
+        if self.is_rom_patch() || !self.conditions.iter().all(|c| c.holds(bus)) {
             return;
         }
         let (mut addr, mut value) = (self.addr, self.value);
@@ -260,6 +266,8 @@ enum Pending {
     Series(Cheat),
     /// Seria Action Replay.
     Slide { addr: u32, width: Width },
+    /// Łatka ROM-u Action Replay: wartość jest w drugiej linii.
+    RomPatch { addr: u32 },
     /// Druga linia kodu, którego nie wykonujemy.
     Skip,
 }
@@ -273,6 +281,17 @@ impl Parser {
         }
         self.guards.retain(|g| g.left != Some(0));
         self.cheats.push(cheat);
+    }
+
+    /// Łatka ROM-u pod adresem `0x08000000 + index * 2`. Działa cały czas, więc nie da się jej
+    /// objąć warunkiem.
+    fn rom_patch(&mut self, index: u32, value: u32) -> Result<(), String> {
+        if !self.guards.is_empty() {
+            return Err("conditional ROM patches aren't supported".into());
+        }
+        let addr = 0x0800_0000 + (index & 0x00FF_FFFF) * 2;
+        self.push(Cheat::new(addr, value & 0xFFFF, Width::Half));
+        Ok(())
     }
 
     /// Jedna linia: `digits` to 16 (GameShark) albo 12 (CodeBreaker) cyfr szesnastkowych.
@@ -299,7 +318,10 @@ impl Parser {
                 if code_breaker {
                     return Err("expected the second line of the code (8+8 hex digits)".into());
                 }
-                if let Pending::Slide { addr, width } = pending {
+                if let Pending::RomPatch { addr } = pending {
+                    let (value, _) = Self::second_line(first, second);
+                    self.rom_patch(addr, value)?;
+                } else if let Pending::Slide { addr, width } = pending {
                     let (value, steps) = Self::second_line(first, second);
                     let mut cheat = Cheat::new(checked_address(addr)?, value & width.mask(), width);
                     cheat.value_step = steps >> 24;

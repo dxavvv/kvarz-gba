@@ -253,6 +253,27 @@ fn cheats_are_frozen_into_memory_every_frame() {
 }
 
 #[test]
+fn rom_patch_codes_apply_and_are_undone() {
+    use gba_core::cheats;
+
+    let mut rom = vec![0u8; 0x400];
+    rom[..4].copy_from_slice(&0xEAFF_FFFEu32.to_le_bytes()); // b .
+    rom[0x200..0x204].copy_from_slice(&0x1122_3344u32.to_le_bytes());
+    let mut gba = Gba::new(rom, None, true);
+    let patch = |addr, value| cheats::Cheat::new(addr, value, cheats::Width::Half);
+    // Dwie łatki w to samo miejsce i jedna poza ROM-em.
+    gba.set_cheats(vec![
+        patch(0x0800_0200, 0xAAAA),
+        patch(0x0800_0200, 0xBEEF),
+        patch(0x09FF_FFFE, 0x1234),
+    ]);
+    gba.run_frame();
+    assert_eq!(gba.peek32(0x0800_0200), 0x1122_BEEF);
+    gba.set_cheats(Vec::new());
+    assert_eq!(gba.peek32(0x0800_0200), 0x1122_3344, "ROM jak przed kodami");
+}
+
+#[test]
 fn code_breaker_key_condition_reads_the_real_pad() {
     use gba_core::cheats;
     use gba_core::gba::key;

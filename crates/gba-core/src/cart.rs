@@ -162,6 +162,15 @@ impl Cartridge {
         }
     }
 
+    /// Podmienia półsłowo ROM-u (łatka z kodów) i oddaje poprzednie; `None`, gdy adres
+    /// wypada poza kartridżem.
+    pub(crate) fn patch_rom(&mut self, offset: usize, bytes: [u8; 2]) -> Option<[u8; 2]> {
+        let slot = self.rom.get_mut(offset..offset.checked_add(2)?)?;
+        let old = [slot[0], slot[1]];
+        slot.copy_from_slice(&bytes);
+        Some(old)
+    }
+
     /// Czy silnik wibracji kartridża jest teraz włączony (grę z wibracją rozpoznaje po kodzie w nagłówku).
     pub fn rumble_active(&self) -> bool {
         self.port.as_ref().is_some_and(Port::motor)
