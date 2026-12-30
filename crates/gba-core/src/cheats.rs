@@ -69,6 +69,8 @@ impl Cheat {
 
 /// Parsuje tekst z kodami. Błąd zawiera numer linii.
 pub fn parse(text: &str) -> Result<Vec<Cheat>, String> {
+    // Notatnik potrafi zapisać plik ze znacznikiem BOM na początku.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut cheats = Vec::new();
     for (n, line) in text.lines().enumerate() {
         let code = line.split(['#', ';']).next().unwrap_or("");
@@ -129,6 +131,11 @@ mod tests {
                 width: Width::Word
             }
         );
+    }
+
+    #[test]
+    fn byte_order_mark_is_ignored() {
+        assert_eq!(parse("\u{feff}02000100 000000FF\r\n").unwrap().len(), 1);
     }
 
     #[test]

@@ -115,6 +115,13 @@ fn describe_save_load(path: &Path, ours: &Path, info: &gba_core::cart::SaveLoad)
     (!parts.is_empty()).then(|| tf("Save loaded ({0})", &[&parts.join(", ")]))
 }
 
+/// Kopia zapisu gry robiona przed cofnięciem wczytania stanu (`game.sav.bak`).
+fn backup_path(save_path: &Path) -> PathBuf {
+    let mut name = save_path.as_os_str().to_owned();
+    name.push(".bak");
+    PathBuf::from(name)
+}
+
 pub fn state_path(rom_path: &Path, slot: u32) -> PathBuf {
     rom_path.with_extension(format!("ss{slot}"))
 }
@@ -531,13 +538,23 @@ fn emulation_loop(
                     note.event(Event::SlotChanged(slot));
                 }
                 Cmd::UndoLoad => {
-                    if let Some(before) = undo_load.take()
-                        && gba.restore(&before)
-                    {
-                        sh.can_undo_load.store(false, Relaxed);
-                        rewind.clear();
-                        apply_link(&mut gba, link.as_ref());
-                        note.msg(t("State load undone"));
+                    if let Some(before) = undo_load.take() {
+                        // Gra mogła zapisać postęp już po wczytaniu, a cofnięcie nadpisze
+                        // `.sav` – dlatego najpierw odkładamy jego kopię.
+                        store_save(
+                            &mut gba,
+                            &mut pending_save,
+                            &machine.save_path,
+                            &note,
+                            false,
+                        );
+                        let _ = std::fs::copy(&machine.save_path, backup_path(&machine.save_path));
+                        if gba.restore(&before) {
+                            sh.can_undo_load.store(false, Relaxed);
+                            rewind.clear();
+                            apply_link(&mut gba, link.as_ref());
+                            note.msg(t("State load undone"));
+                        }
                     }
                 }
                 Cmd::SetCheats(list) => {
@@ -991,6 +1008,81 @@ mod tests {
             text.contains("zelda.srm") && text.contains("No$GBA") && text.contains("Flash128"),
             "{text}"
         );
+    }
+
+    /// ROM, który w kółko przepisuje rejestr przycisków do pierwszego bajtu SRAM.
+    fn keys_to_sram_rom() -> Vec<u8> {
+        let code: [u32; 6] = [
+            0xE3A0_0404, // mov r0, #0x04000000
+            0xE3A0_240E, // mov r2, #0x0E000000
+            0xE280_0E13, // add r0, r0, #0x130
+            0xE1D0_10B0, // ldrh r1, [r0]
+            0xE5C2_1000, // strb r1, [r2]
+            0xEAFF_FFFC, // b do ldrh
+        ];
+        let mut rom: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
+        rom.resize(0x100, 0);
+        rom.extend_from_slice(b"SRAM_V113");
+        rom.resize(0x200, 0);
+        rom
+    }
+
+    fn wait_for(what: &str, mut ready: impl FnMut() -> bool) {
+        let start = Instant::now();
+        while !ready() {
+            assert!(start.elapsed() < Duration::from_secs(30), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn undoing_a_state_load_brings_the_save_back_and_keeps_a_copy() {
+        let dir = std::env::temp_dir().join(format!("kvarz-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let save_path = dir.join("game.sav");
+        let machine = Machine {
+            rom: keys_to_sram_rom(),
+            bios: None,
+            skip_intro: true,
+            save_path: save_path.clone(),
+            rom_path: dir.join("game.gba"),
+            cheats: Vec::new(),
+            script: Vec::new(),
+            layers: 0x1F00,
+        };
+        let config = crate::config::Config {
+            muted: true,
+            ..Default::default()
+        };
+        let emu = EmuHandle::spawn(machine, false, eframe::egui::Context::default(), &config);
+        let first_byte = |path: &Path| std::fs::read(path).ok().map(|b| b[0]);
+        // Stan rejestru przycisków: bit skasowany = wciśnięty (A to bit 0, B to bit 1).
+        let (a, b) = (0xFE, 0xFD);
+
+        emu.shared.keys.store(1, Relaxed);
+        wait_for("zapis z A", || first_byte(&save_path) == Some(a));
+        emu.send(Cmd::SaveState(1));
+        wait_for("plik stanu", || {
+            std::fs::metadata(dir.join("game.ss1")).is_ok_and(|m| m.len() > 0)
+        });
+        emu.shared.keys.store(2, Relaxed);
+        wait_for("zapis z B", || first_byte(&save_path) == Some(b));
+        assert!(!emu.shared.can_undo_load.load(Relaxed));
+
+        // Na pauzie, żeby gra nie nadpisała od razu tego, co przyniósł stan.
+        emu.shared.paused.store(true, Relaxed);
+        emu.send(Cmd::LoadState(1));
+        wait_for("zapis ze stanu", || first_byte(&save_path) == Some(a));
+        assert!(emu.shared.can_undo_load.load(Relaxed));
+
+        emu.send(Cmd::UndoLoad);
+        wait_for("zapis po cofnięciu", || first_byte(&save_path) == Some(b));
+        assert_eq!(first_byte(&backup_path(&save_path)), Some(a), "kopia");
+        assert!(!emu.shared.can_undo_load.load(Relaxed));
+
+        drop(emu);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

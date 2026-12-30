@@ -577,9 +577,18 @@ impl App {
     fn keyboard(&mut self, ctx: &egui::Context) {
         release_focus_from_buttons(ctx);
         if ctx.egui_wants_keyboard_input() {
-            // Piszemy w polu tekstowym: konsola nie może widzieć trzymanych klawiszy.
+            // Piszemy w polu tekstowym: konsola nie może widzieć klawiszy, także tych już
+            // trzymanych – inaczej turbo albo przewijanie zostałyby włączone.
+            self.tab_held = false;
             if let Some(e) = &self.emu {
                 e.shared.keys.store(0, Relaxed);
+                let speed = if self.turbo_latch {
+                    self.cfg.turbo_speed
+                } else {
+                    1
+                };
+                e.shared.speed.store(speed, Relaxed);
+                e.shared.rewinding.store(false, Relaxed);
             }
             return;
         }
