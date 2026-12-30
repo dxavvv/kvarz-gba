@@ -597,12 +597,7 @@ impl App {
                     self.info = Some(*info);
                 }
                 Event::Message(m) => self.toast(m),
-                // Podczas przypisywania przycisku pad nie steruje emulatorem.
-                Event::PadShortcut(action) => {
-                    if self.pad_rebinding.is_none() {
-                        self.run_shortcut(ctx, action);
-                    }
-                }
+                Event::PadPressed(b) => self.pad_pressed(ctx, b),
                 Event::SlotChanged(n) => {
                     if let Some(e) = &self.emu {
                         let p = e.rom_path.clone();
@@ -655,6 +650,28 @@ impl App {
         }
     }
 
+    /// Przycisk pada naciśnięty: trafia do przypisywania, a poza nim uruchamia skrót.
+    fn pad_pressed(&mut self, ctx: &egui::Context, b: input::PadButton) {
+        let Some(action) = self.pad_rebinding else {
+            if let Some(action) = self.cfg.pad.hotkey_for(b) {
+                self.run_shortcut(ctx, action);
+            }
+            return;
+        };
+        self.pad_rebinding = None;
+        let result = self.cfg.pad.set(action, b);
+        if let Some(e) = &self.emu
+            && let Ok(mut m) = e.shared.pad_map.lock()
+        {
+            *m = self.cfg.pad.clone();
+        }
+        match result {
+            Ok(Some(o)) => self.toast(tf("{0} swapped with {1}", &[&b.name(), &o.label()])),
+            Ok(None) => {}
+            Err(o) => self.toast(tf("{0} is already used by {1}", &[&b.name(), &o.label()])),
+        }
+    }
+
     fn keyboard(&mut self, ctx: &egui::Context) {
         release_focus_from_buttons(ctx);
         if ctx.egui_wants_keyboard_input() {
@@ -698,7 +715,7 @@ impl App {
         } else {
             self.learn_pads = None;
             self.pad_rebinding = None;
-            None
+            Vec::new()
         };
         if let Some(action) = self.pad_rebinding {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
@@ -712,30 +729,13 @@ impl App {
                 }
                 self.pad_rebinding = None;
             } else {
-                let pressed = match &self.emu {
-                    Some(e) => input::PadButton::from_code(e.shared.pad_last.swap(0, Relaxed)),
-                    None => polled,
-                };
-                if let Some(b) = pressed {
-                    let result = self.cfg.pad.set(action, b);
-                    if let Some(e) = &self.emu
-                        && let Ok(mut m) = e.shared.pad_map.lock()
-                    {
-                        *m = self.cfg.pad.clone();
-                    }
-                    self.pad_rebinding = None;
-                    match result {
-                        Ok(Some(o)) => {
-                            self.toast(tf("{0} swapped with {1}", &[&b.name(), &o.label()]));
-                        }
-                        Ok(None) => {}
-                        Err(o) => {
-                            self.toast(tf("{0} is already used by {1}", &[&b.name(), &o.label()]));
-                        }
-                    }
-                } else {
-                    ctx.request_repaint_after(Duration::from_millis(50));
-                }
+                // Naciśnięcie przyjdzie jako zdarzenie (z grą z wątku emulacji, bez niej niżej).
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+        if self.emu.is_none() && self.pad_rebinding.is_some() {
+            for b in polled {
+                self.pad_pressed(ctx, b);
             }
         }
         // Podczas przypisywania klawisza (Ustawienia → Controls) gra i skróty są wyciszone:
@@ -2645,9 +2645,6 @@ impl App {
                             if widgets::key_button(ui, &pad_text, pad_waiting).clicked() {
                                 self.pad_rebinding = if pad_waiting { None } else { Some(*action) };
                                 self.rebinding = None;
-                                if let Some(e) = &self.emu {
-                                    e.shared.pad_last.store(0, Relaxed);
-                                }
                             }
                         }
                         ui.label(RichText::new(action.label()).color(theme::TEXT));

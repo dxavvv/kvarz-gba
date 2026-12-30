@@ -21,7 +21,6 @@ use gba_core::rtc::RtcTime;
 use gba_core::state::Rewind;
 
 use crate::i18n::{t, tf};
-use crate::keymap::Action;
 use crate::link;
 use crate::mic::Mic;
 use crate::record::{self, Recorder};
@@ -225,8 +224,6 @@ pub struct Shared {
     pub mic_gain_milli: AtomicU32,
     /// Przypisanie przycisków pada (zmieniane z ustawień, czytane co klatkę przez wątek emulacji).
     pub pad_map: Mutex<crate::input::PadMap>,
-    /// Ostatnio wciśnięty przycisk pada ([`input::PadButton::code`], 0 = nic) – do przypisywania w ustawieniach.
-    pub pad_last: AtomicU8,
     pub frame: Mutex<Vec<u32>>,
     pub debug: Mutex<DebugData>,
     pub ctx: eframe::egui::Context,
@@ -277,8 +274,8 @@ pub enum Event {
     /// Nagranie zostało domknięte (także samoczynnie, np. po osiągnięciu limitu rozmiaru).
     RecordingStopped(record::Summary),
     Link(LinkEvent),
-    /// Na padzie wciśnięto przycisk skrótu emulatora.
-    PadShortcut(Action),
+    /// Na padzie naciśnięto przycisk (interfejs sam rozstrzyga: przypisanie czy skrót).
+    PadPressed(input::PadButton),
 }
 
 /// Stan kabla połączeniowego raportowany do interfejsu.
@@ -337,7 +334,6 @@ impl EmuHandle {
             mic_level: AtomicU32::new(0),
             mic_gain_milli: AtomicU32::new((initial.mic_gain * 1000.0) as u32),
             pad_map: Mutex::new(initial.pad.clone()),
-            pad_last: AtomicU8::new(0),
             frame: Mutex::new(vec![0; WIDTH * HEIGHT]),
             debug: Mutex::new(DebugData::default()),
             ctx,
@@ -462,17 +458,11 @@ fn emulation_loop(
     'main: loop {
         // --- polecenia ---
         // Zdarzenia pada przetwarzamy zawsze (także na pauzie), żeby ustawienia widziały wciśnięty przycisk.
-        if let Some(b) = pads.poll() {
-            sh.pad_last.store(b.code(), Relaxed);
+        for b in pads.poll() {
+            note.event(Event::PadPressed(b));
         }
         let held = sh.pad_map.lock().map_or(0, |m| pads.hotkeys(&m));
-        let before = sh.pad_held.swap(held, Relaxed);
-        if held != before {
-            for (i, action) in input::PAD_HOTKEYS.iter().enumerate() {
-                if held & !before & (1 << i) != 0 {
-                    note.event(Event::PadShortcut(*action));
-                }
-            }
+        if sh.pad_held.swap(held, Relaxed) != held {
             // Na pauzie interfejs sam się nie odświeża, a ma zobaczyć zmianę.
             sh.ctx.request_repaint();
         }

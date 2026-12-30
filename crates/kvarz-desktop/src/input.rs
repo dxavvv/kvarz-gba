@@ -103,20 +103,6 @@ impl PadButton {
         Self::ALL.into_iter().find(|p| p.to_gilrs() == b)
     }
 
-    /// Kod do przekazania między wątkami: 0 = brak, inaczej indeks w `ALL` + 1.
-    pub fn code(self) -> u8 {
-        Self::ALL
-            .iter()
-            .position(|b| *b == self)
-            .map_or(0, |i| i as u8 + 1)
-    }
-
-    pub fn from_code(c: u8) -> Option<Self> {
-        usize::from(c)
-            .checked_sub(1)
-            .and_then(|i| Self::ALL.get(i).copied())
-    }
-
     /// Domyślny przycisk dla przycisku konsoli (układ „nintendowski”: East = A, South = B).
     fn default_for(a: Action) -> PadButton {
         match a {
@@ -302,6 +288,12 @@ impl PadMap {
         true
     }
 
+    /// Skrót przypisany do tego przycisku.
+    pub fn hotkey_for(&self, b: PadButton) -> Option<Action> {
+        let i = self.hot.iter().position(|x| *x == Some(b))?;
+        Some(PAD_HOTKEYS[i])
+    }
+
     /// Skróty wciśnięte na padzie: bit `i` = `PAD_HOTKEYS[i]`.
     fn hotkey_mask(&self, pressed: impl Fn(PadButton) -> bool) -> u16 {
         self.hot
@@ -367,17 +359,18 @@ impl Pads {
         }
     }
 
-    /// Przetwarza zdarzenia (odświeża stany przycisków) i zwraca ostatnio wciśnięty przycisk –
-    /// z tego korzysta przypisywanie przycisków w ustawieniach.
-    pub fn poll(&mut self) -> Option<PadButton> {
-        let g = self.gilrs.as_mut()?;
-        let mut last = None;
-        while let Some(ev) = g.next_event() {
-            if let gilrs::EventType::ButtonPressed(b, _) = ev.event {
-                last = PadButton::from_gilrs(b).or(last);
+    /// Przetwarza zdarzenia (odświeża stany przycisków) i zwraca przyciski naciśnięte od
+    /// ostatniego wywołania – z nich biorą się skróty i przypisywanie w ustawieniach.
+    pub fn poll(&mut self) -> Vec<PadButton> {
+        let mut pressed = Vec::new();
+        if let Some(g) = &mut self.gilrs {
+            while let Some(ev) = g.next_event() {
+                if let gilrs::EventType::ButtonPressed(b, _) = ev.event {
+                    pressed.extend(PadButton::from_gilrs(b));
+                }
             }
         }
-        last
+        pressed
     }
 
     /// Włącza lub wyłącza wibrację na wszystkich kontrolerach, które ją obsługują. Efekt budujemy
@@ -542,6 +535,11 @@ mod tests {
             bit(Action::Rewind)
         );
         assert_eq!(m.hotkey_mask(|b| b == PadButton::East), 0);
+        assert_eq!(
+            m.hotkey_for(PadButton::RightTrigger2),
+            Some(Action::TurboHold)
+        );
+        assert_eq!(m.hotkey_for(PadButton::East), None);
         assert_eq!(m.mask(|b| b == PadButton::LeftTrigger2), 0);
     }
 
@@ -612,13 +610,10 @@ mod tests {
     }
 
     #[test]
-    fn button_names_and_codes_round_trip() {
+    fn button_names_round_trip() {
         for b in PadButton::ALL {
             assert_eq!(PadButton::from_name(b.name()), Some(b));
-            assert_eq!(PadButton::from_code(b.code()), Some(b));
             assert_eq!(PadButton::from_gilrs(b.to_gilrs()), Some(b));
         }
-        assert_eq!(PadButton::from_code(0), None);
-        assert_eq!(PadButton::from_code(200), None);
     }
 }
