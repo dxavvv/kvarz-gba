@@ -1,22 +1,22 @@
-//! Abstrakcja magistrali, przez którą CPU (i później DMA) widzi pamięć.
+//! The bus abstraction through which the CPU (and later DMA) sees memory.
 
-/// Magistrala adresowa 32-bit, little-endian.
+/// 32-bit address bus, little-endian.
 ///
-/// # Kontrakt
+/// # Contract
 ///
-/// * Metody `read16/32` i `write16/32` dostają adres **tak, jak wystawił go
-///   CPU**. Implementacja musi sama zignorować młodsze bity (wyrównanie do 2/4
-///   bajtów) – tak działa sprzęt.
-/// * **Rotację** niewyrównanych odczytów (`LDR` z adresem niewyrównanym do 4,
-///   `LDRH` niewyrównany do 2) wykonuje CPU, nie magistrala – to zachowanie
-///   rdzenia ARM7TDMI, a nie pamięci (GBATEK, „ARM CPU Memory Alignments").
-/// * Odczyty biorą `&mut self`, bo rejestry I/O i open-bus mogą mieć skutki
-///   uboczne (np. aktualizacja „ostatnio odczytanej wartości").
+/// * The methods `read16/32` and `write16/32` receive the address **exactly as the CPU
+///   put it out**. The implementation itself must ignore the low bits (alignment to 2/4
+///   bytes), as hardware does.
+/// * The **rotation** of unaligned reads (`LDR` with an address not aligned to 4,
+///   `LDRH` not aligned to 2) is done by the CPU, not by the bus: it is a behaviour
+///   of the ARM7TDMI core, not of memory (GBATEK, "ARM CPU Memory Alignments").
+/// * Reads take `&mut self`, because I/O registers and open bus can have side
+///   effects (e.g. updating the "last value read").
 ///
-/// # Taktowanie
+/// # Timing
 ///
-/// Magistrala sama liczy cykle dostępów (wait-states, rozróżnienie Seq/NonSeq
-/// wykrywane po ciągłości adresów); CPU dokłada tylko cykle wewnętrzne przez
+/// The bus counts access cycles itself (wait states, and Seq/NonSeq
+/// detected from the continuity of addresses); the CPU only adds internal cycles through
 /// [`Bus::idle`].
 pub trait Bus {
     fn read8(&mut self, addr: u32) -> u8;
@@ -27,8 +27,8 @@ pub trait Bus {
     fn write16(&mut self, addr: u32, value: u16);
     fn write32(&mut self, addr: u32, value: u32);
 
-    /// Pobranie opcodu przez CPU (potok). Domyślnie zwykły odczyt; magistrala systemowa
-    /// rozróżnia je, żeby emulować ochronę odczytu BIOS-u (czytać go wolno tylko z kodu BIOS-u).
+    /// Opcode fetch by the CPU (pipeline). An ordinary read by default; the system bus tells them
+    /// apart to emulate the read protection of the BIOS (which only BIOS code may read).
     fn fetch16(&mut self, addr: u32) -> u16 {
         self.read16(addr)
     }
@@ -37,30 +37,30 @@ pub trait Bus {
         self.read32(addr)
     }
 
-    /// HLE BIOS ustawia wartość, którą zwróci odczyt BIOS-u spoza BIOS-u (patrz `SysBus`).
+    /// The HLE BIOS sets the value returned when the BIOS is read from outside (see `SysBus`).
     fn set_bios_latch(&mut self, _value: u32) {}
 
-    /// Cykle wewnętrzne CPU (I-cycles: mnożenia, shift rejestrem, faza
-    /// „load"), które nie są dostępem do magistrali. Domyślnie ignorowane.
+    /// Internal CPU cycles (I-cycles: multiplication, shift by register, the "load"
+    /// phase) that are not bus accesses. Ignored by default.
     fn idle(&mut self, _cycles: u32) {}
 
-    /// Cykle pracy BIOS-u po zakończeniu funkcji HLE (powrót z SWI). Jeśli funkcja uśpiła CPU,
-    /// koszt zostaje naliczony dopiero po jego obudzeniu – tak jak na sprzęcie.
+    /// Cycles of BIOS work after an HLE function ends (return from SWI). If the function put the CPU to
+    /// sleep, the cost is charged only after it wakes up, as on hardware.
     fn bios_exit_cost(&mut self, cycles: u32) {
         self.idle(cycles);
     }
 
-    /// Czy linia IRQ jest aktywna (IME && IE & IF != 0). CPU sprawdza to
-    /// przed każdą instrukcją i bierze przerwanie, jeśli flaga I w CPSR jest wyczyszczona.
+    /// Whether the IRQ line is active (IME && IE & IF != 0). The CPU checks it
+    /// before every instruction and takes the interrupt if the I flag in CPSR is clear.
     fn irq_pending(&self) -> bool {
         false
     }
 }
 
-/// Płaska pamięć RAM bez map pamięci – do testów CPU i prostych harnessów.
+/// Flat RAM without a memory map, for CPU tests and simple harnesses.
 ///
-/// Adres jest zawijany modulo rozmiar, więc każdy adres jest ważny.
-/// Rozmiar musi być potęgą dwójki i ≥ 4.
+/// The address wraps modulo the size, so every address is valid.
+/// The size must be a power of two and ≥ 4.
 #[derive(Clone, Debug)]
 pub struct FlatBus {
     mem: Vec<u8>,
@@ -71,7 +71,7 @@ impl FlatBus {
     pub fn new(size: usize) -> Self {
         assert!(
             size.is_power_of_two() && size >= 4,
-            "rozmiar FlatBus musi być potęgą dwójki >= 4"
+            "the size of FlatBus must be a power of two >= 4"
         );
         Self {
             mem: vec![0; size],
@@ -79,7 +79,7 @@ impl FlatBus {
         }
     }
 
-    /// Kopiuje `data` od adresu `addr` (przydatne do wgrywania programów testowych).
+    /// Copies `data` starting at address `addr` (handy for loading test programs).
     pub fn load(&mut self, addr: u32, data: &[u8]) {
         for (i, &b) in data.iter().enumerate() {
             self.write8(addr.wrapping_add(i as u32), b);
@@ -146,11 +146,11 @@ mod tests {
     fn unaligned_accesses_are_force_aligned() {
         let mut bus = FlatBus::new(64);
         bus.write32(4, 0xAABB_CCDD);
-        // Magistrala NIE rotuje – tylko wyrównuje (rotacja to sprawa CPU).
+        // The bus does NOT rotate, it only aligns (rotation is the CPU's job).
         assert_eq!(bus.read32(5), 0xAABB_CCDD);
         assert_eq!(bus.read32(7), 0xAABB_CCDD);
         assert_eq!(bus.read16(5), 0xCCDD);
-        bus.write16(9, 0x1234); // -> adres 8
+        bus.write16(9, 0x1234); // -> address 8
         assert_eq!(bus.read16(8), 0x1234);
     }
 

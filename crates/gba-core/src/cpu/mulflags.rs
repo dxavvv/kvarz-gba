@@ -1,8 +1,8 @@
-//! Flaga C po mnożeniach. Dokumentacja ARM nazywa ją „bez znaczenia”, ale na prawdziwym
-//! ARM7TDMI wynika z wnętrza mnożarki (kodowanie Bootha i sumator z zachowaniem przeniesień),
-//! i da się ją odtworzyć co do bitu.
+//! The C flag after multiplications. ARM's documentation calls it "meaningless", but on a real
+//! ARM7TDMI it follows from the inside of the multiplier (Booth encoding and a carry-save adder),
+//! and it can be reproduced bit for bit.
 //!
-//! Algorytm przeniesiony z NanoBoyAdvance (GPL-3.0-or-later) i przepisany na Rust; oryginał:
+//! The algorithm is ported from NanoBoyAdvance (GPL-3.0-or-later) and rewritten in Rust; the original:
 //!
 //! Copyright (C) 2024 zaydlang, calc84maniac
 //!
@@ -20,22 +20,22 @@
 //!    being the original software.
 //! 3. This notice may not be removed or altered from any source distribution.
 
-/// Znakowe rozszerzenie dolnych `32 - shift` bitów.
+/// Sign extension of the low `32 - shift` bits.
 fn sign_extend_low(value: u32, shift: u32) -> u32 {
     ((value << shift) as i32 >> shift) as u32
 }
 
-/// Mnożenie skończone wcześniej (mnożnik nie wymagał wszystkich czterech kroków):
-/// `MUL`/`MLA` oraz młodsza połowa `xMULL`/`xMLAL`.
+/// A multiplication that ended early (the multiplier did not need all four steps):
+/// `MUL`/`MLA` and the lower half of `xMULL`/`xMLAL`.
 pub(super) fn carry_early(multiplicand: u32, multiplier: u32, mut accum: u32) -> bool {
-    // Ustawiony najmłodszy bit sprawia, że negacja odwraca górne bity; na C nie ma wpływu.
+    // With the lowest bit set, negation inverts the upper bits; it does not affect C.
     let multiplicand = multiplicand | 1;
     let mut booth = sign_extend_low(multiplier, 31);
     let mut carry = multiplicand.wrapping_mul(booth);
     let mut sum = carry.wrapping_add(accum);
     let mut shift = 29;
     loop {
-        // 8 bitów mnożnika = 4 kroki Bootha.
+        // 8 bits of the multiplier = 4 Booth steps.
         for _ in 0..4 {
             let next_booth = sign_extend_low(multiplier, shift);
             let factor = next_booth.wrapping_sub(booth);
@@ -46,7 +46,7 @@ pub(super) fn carry_early(multiplicand: u32, multiplier: u32, mut accum: u32) ->
             carry = sum.wrapping_sub(accum);
             shift = shift.saturating_sub(2);
         }
-        // Wcześniejsze zakończenie gwarantuje, że to nastąpi najpóźniej po trzech obiegach.
+        // Early termination guarantees that this happens after three rounds at the latest.
         if booth == multiplier || shift == 0 {
             break;
         }
@@ -54,13 +54,13 @@ pub(super) fn carry_early(multiplicand: u32, multiplier: u32, mut accum: u32) ->
     carry >> 31 != 0
 }
 
-/// `MUL`/`MLA` z pełną liczbą kroków: C to ostatni bit kodowania Bootha.
+/// `MUL`/`MLA` with the full number of steps: C is the last bit of the Booth encoding.
 pub(super) fn carry_full(multiplier: u32) -> bool {
     multiplier >> 30 == 2
 }
 
-/// `xMULL`/`xMLAL` z pełną liczbą kroków: liczą się trzy ostatnie kroki i starsza połowa
-/// akumulatora.
+/// `xMULL`/`xMLAL` with the full number of steps: the last three steps and the upper half of
+/// the accumulator matter.
 pub(super) fn carry_full_long(
     multiplicand: u32,
     multiplier: u32,
@@ -77,7 +77,7 @@ pub(super) fn carry_full_long(
     };
     let multiplicand = multiplicand | 1;
 
-    // Stałe „magiczne” w bitach 63–60 pozwalają policzyć bit 63 w 32 bitach.
+    // "Magic" constants in bits 63–60 make it possible to compute bit 63 in 32 bits.
     let carry = !accum_hi & 0x2000_0000;
     let mut accum = accum_hi.wrapping_sub(0x0800_0000);
 

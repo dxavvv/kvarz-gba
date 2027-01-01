@@ -1,20 +1,20 @@
-//! Obróbka obrazu po stronie frontendu: korekcja barw LCD i mieszanie klatek.
+//! Picture processing in the frontend: LCD colour correction and frame blending.
 //!
-//! Rdzeń emulatora oddaje „surowe” kolory (15 bit → 24 bit). Prawdziwy wyświetlacz GBA
-//! był ciemny, o mocno nieliniowej charakterystyce i wyraźnie mieszał kanały – gry były
-//! kolorowane właśnie pod niego, więc bez korekcji wyglądają krzykliwie i zbyt jasno.
+//! The emulator core returns "raw" colours (15 bit → 24 bit). The real GBA display
+//! was dark, strongly non-linear and clearly mixed the channels; games were
+//! coloured for it, so without correction they look garish and too bright.
 
 const LCD_GAMMA: f32 = 4.0;
 const OUT_GAMMA: f32 = 2.2;
 
-/// Tablica korekcji dla wszystkich 32768 kolorów 15-bitowych.
+/// Correction table for all 32768 15-bit colours.
 pub struct ColorCorrection {
     lut: Vec<u32>,
 }
 
 impl ColorCorrection {
     pub fn new() -> Self {
-        // Gamma panelu LCD dla każdej z 32 wartości kanału.
+        // Gamma of the LCD panel for each of the 32 channel values.
         let lcd: Vec<f32> = (0..32).map(|v| (v as f32 / 31.0).powf(LCD_GAMMA)).collect();
         let mut lut = Vec::with_capacity(32768);
         for index in 0..32768usize {
@@ -23,7 +23,7 @@ impl ColorCorrection {
                 lcd[(index >> 5) & 31],
                 lcd[(index >> 10) & 31],
             );
-            // Przesłuch między kanałami (macierz o wierszach sumujących się do 1, więc biel zostaje biała).
+            // Crosstalk between channels (a matrix whose rows sum to 1, so white stays white).
             let mixed = [
                 (r * 26.0 + g * 4.0 + b * 2.0) / 32.0,
                 (g * 24.0 + b * 8.0) / 32.0,
@@ -36,7 +36,7 @@ impl ColorCorrection {
         Self { lut }
     }
 
-    /// Koryguje jeden piksel `0x00RRGGBB` (używa 5 najstarszych bitów każdego kanału).
+    /// Corrects one `0x00RRGGBB` pixel (uses the 5 top bits of each channel).
     pub fn pixel(&self, rgb: u32) -> u32 {
         let (r, g, b) = ((rgb >> 19) & 31, (rgb >> 11) & 31, (rgb >> 3) & 31);
         self.lut[(b << 10 | g << 5 | r) as usize]
@@ -49,26 +49,26 @@ impl ColorCorrection {
     }
 }
 
-/// Średnia z poprzedniej i bieżącej klatki – imituje „poświatę” wolnego LCD,
-/// którą wykorzystywały gry do efektu przezroczystości (migotanie co klatkę).
+/// Average of the previous and the current frame: imitates the "afterglow" of the slow LCD,
+/// which games used for a transparency effect (flickering every frame).
 pub fn blend(prev: &[u32], cur: &[u32], dst: &mut [u32]) {
     for ((d, &p), &c) in dst.iter_mut().zip(prev).zip(cur) {
-        // Średnia bez przepełnienia: (a & b) + ((a ^ b) >> 1) na każdym kanale naraz.
+        // Average without overflow: (a & b) + ((a ^ b) >> 1) on every channel at once.
         *d = (p & c) + (((p ^ c) & 0x00FE_FEFE) >> 1);
     }
 }
 
-/// Filtr obrazu nakładany przy powiększaniu (nie dotyczy zrzutów ekranu ani nagrań – te są „surowe”).
+/// Picture filter applied when enlarging (not to screenshots or recordings, which are "raw").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
-    /// Ostre piksele (domyślnie).
+    /// Sharp pixels (default).
     #[default]
     Off,
-    /// Ciemniejsza ostatnia linia każdego piksela – jak na wyświetlaczu CRT.
+    /// Darker last line of every pixel, as on a CRT display.
     Scanlines,
-    /// Ciemna siatka między pikselami – jak na matrycy LCD z oryginalnego GBA/GBA SP.
+    /// Dark grid between pixels, as on the LCD matrix of the original GBA/GBA SP.
     LcdGrid,
-    /// Scale2x (AdvMAME2x): wygładza ukośne krawędzie bez rozmywania i bez nowych kolorów.
+    /// Scale2x (AdvMAME2x): smooths diagonal edges without blurring and without new colours.
     Scale2x,
 }
 
@@ -80,7 +80,7 @@ impl Filter {
         Filter::Scale2x,
     ];
 
-    /// Identyfikator w pliku ustawień.
+    /// Identifier in the settings file.
     pub fn code(self) -> &'static str {
         match self {
             Filter::Off => "off",
@@ -94,8 +94,8 @@ impl Filter {
         Self::ALL.into_iter().find(|f| f.code() == s)
     }
 
-    /// Współczynnik powiększenia tekstury dla filtra przy skali okna `scale` (zawsze ≥ 2 dla
-    /// filtrów, żeby było gdzie narysować linie/siatkę; maks. 5 jak przy zwykłym ostrym skalowaniu).
+    /// Texture magnification for the filter at window scale `scale` (always ≥ 2 for
+    /// filters, to have room for the lines/grid; at most 5 as with ordinary sharp scaling).
     pub fn factor(self, scale: f32) -> usize {
         let up = scale.ceil().max(1.0) as usize;
         match self {
@@ -106,13 +106,13 @@ impl Filter {
     }
 }
 
-/// Mnoży kanały RGB piksela RGBA przez `num/256`.
+/// Multiplies the RGB channels of an RGBA pixel by `num/256`.
 fn shade(px: [u8; 4], num: u32) -> [u8; 4] {
     let f = |c: u8| ((u32::from(c) * num + 128) >> 8).min(255) as u8;
     [f(px[0]), f(px[1]), f(px[2]), px[3]]
 }
 
-/// Scale2x (AdvMAME2x) dla obrazu RGBA `w`×`h`; wynik ma wymiary 2w×2h.
+/// Scale2x (AdvMAME2x) for a `w`×`h` RGBA picture; the result is 2w×2h.
 fn scale2x(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     let at = |x: usize, y: usize| -> [u8; 4] {
         let i = (y * w + x) * 4;
@@ -140,8 +140,8 @@ fn scale2x(src: &[u8], w: usize, h: usize) -> Vec<u8> {
     out
 }
 
-/// Powiększa obraz RGBA `w`×`h` o całkowity `k` (najbliższy sąsiad); `shade_px(sub_x, sub_y)`
-/// zwraca jasność (0–256) piksela w obrębie bloku k×k.
+/// Enlarges a `w`×`h` RGBA picture by the integer `k` (nearest neighbour); `shade_px(sub_x, sub_y)`
+/// returns the brightness (0–256) of a pixel within a k×k block.
 fn expand(
     src: &[u8],
     w: usize,
@@ -160,8 +160,8 @@ fn expand(
     out
 }
 
-/// Stosuje filtr i zwraca obraz RGBA o wymiarach `(w*k)`×`(h*k)`, gdzie `k = filter.factor(..)`
-/// przekazane w `k`. Dla [`Filter::Off`] to zwykłe powiększenie najbliższym sąsiadem.
+/// Applies a filter and returns an RGBA picture of `(w*k)`×`(h*k)`, where `k = filter.factor(..)`
+/// is passed in `k`. For [`Filter::Off`] it is ordinary nearest-neighbour enlargement.
 pub fn apply_filter(filter: Filter, src: &[u8], w: usize, h: usize, k: usize) -> Vec<u8> {
     match filter {
         Filter::Off => expand(src, w, h, k, |_, _| 256),
@@ -192,8 +192,8 @@ mod tests {
     fn correction_darkens_midtones_and_mixes_channels() {
         let cc = ColorCorrection::new();
         let mid = cc.pixel(0x0080_8080);
-        assert!((mid & 0xFF) < 0x80, "gamma LCD ma przyciemniać półtony");
-        // Czysty czerwony zyskuje trochę błękitu (przesłuch), a zieleń zostaje zerowa.
+        assert!((mid & 0xFF) < 0x80, "the LCD gamma should darken midtones");
+        // Pure red gains a little blue (crosstalk), while green stays zero.
         let red = cc.pixel(0x00FF_0000);
         assert_eq!((red >> 8) & 0xFF, 0);
         assert!(red & 0xFF > 0 && (red >> 16) < 0xFF);
@@ -271,14 +271,14 @@ mod tests {
         let px = |x: usize, y: usize| out[(y * 3 + x) * 4];
         assert_eq!(px(0, 0), 255);
         assert!(px(2, 0) < 255 && px(0, 2) < 255 && px(2, 2) < 255);
-        assert_eq!(out[3], 255, "alfa zostaje");
+        assert_eq!(out[3], 255, "alpha stays");
     }
 
     #[test]
     fn scale2x_keeps_flat_areas_and_smooths_a_diagonal() {
         let flat = apply_filter(Filter::Scale2x, &solid(3, 3, [9, 9, 9, 255]), 3, 3, 2);
         assert!(flat.chunks(4).all(|p| p == [9, 9, 9, 255]));
-        // Przekątna: biały piksel w rogu czarnego tła – górny lewy narożnik środka dostaje kolor sąsiadów.
+        // Diagonal: a white pixel in the corner of a black background; the centre's top left corner takes the neighbours' colour.
         let w = [255, 255, 255, 255];
         let b = [0, 0, 0, 255];
         let mut src = Vec::new();
@@ -287,7 +287,7 @@ mod tests {
         }
         let out = apply_filter(Filter::Scale2x, &src, 3, 3, 2);
         let at = |x: usize, y: usize| out[(y * 6 + x) * 4];
-        // Środkowy (czarny) piksel (1,1): jego narożnik E0 ma górę i lewo białe → przejmuje biel.
+        // Centre (black) pixel (1,1): its corner E0 has white above and to the left → takes white.
         assert_eq!(at(2, 2), 255);
         assert_eq!(at(3, 3), 0);
         assert_eq!(out.len(), 3 * 2 * 3 * 2 * 4);

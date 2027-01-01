@@ -1,5 +1,5 @@
-//! Wejście z kontrolerów (gilrs) sprowadzone do maski przycisków GBA. Klawiaturę czyta interfejs.
-//! Przypisanie przycisków pada jest konfigurowalne ([`PadMap`]); gałka analogowa zawsze działa jak krzyżyk.
+//! Input from controllers (gilrs) reduced to a mask of GBA buttons. The interface reads the keyboard.
+//! Gamepad buttons can be reassigned ([`PadMap`]); the analogue stick always works as the D-pad.
 
 use gba_core::gba::key;
 use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
@@ -7,7 +7,7 @@ use gilrs::{Axis, Button, Gilrs};
 
 use crate::keymap::Action;
 
-/// Przyciski pada, które można przypisać do przycisków konsoli (nazwy jak w gilrs / SDL).
+/// Gamepad buttons that can be assigned to console buttons (names as in gilrs / SDL).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PadButton {
     South,
@@ -50,7 +50,7 @@ impl PadButton {
         PadButton::DPadRight,
     ];
 
-    /// Nazwa w pliku ustawień i w interfejsie (kierunki jak w układzie Xbox/Nintendo: South = dolny).
+    /// Name in the settings file and the interface (directions as on Xbox/Nintendo layouts: South = bottom).
     pub fn name(self) -> &'static str {
         match self {
             PadButton::South => "South",
@@ -103,7 +103,7 @@ impl PadButton {
         Self::ALL.into_iter().find(|p| p.to_gilrs() == b)
     }
 
-    /// Domyślny przycisk dla przycisku konsoli (układ „nintendowski”: East = A, South = B).
+    /// Default button for a console button ("Nintendo" layout: East = A, South = B).
     fn default_for(a: Action) -> PadButton {
         match a {
             Action::Up => PadButton::DPadUp,
@@ -120,7 +120,7 @@ impl PadButton {
     }
 }
 
-/// Skróty emulatora, które można przypisać do pada (mogą też zostać bez przycisku).
+/// Emulator shortcuts that can be assigned to the gamepad (they may also have no button).
 pub const PAD_HOTKEYS: [Action; 7] = [
     Action::TurboHold,
     Action::Rewind,
@@ -131,7 +131,7 @@ pub const PAD_HOTKEYS: [Action; 7] = [
     Action::Screenshot,
 ];
 
-/// Domyślnie zajęte są tylko spusty, których GBA nie ma – reszta mogłaby przeszkadzać w grze.
+/// By default only the triggers are used, which the GBA does not have; the others could disturb play.
 fn default_hotkey(a: Action) -> Option<PadButton> {
     match a {
         Action::TurboHold => Some(PadButton::RightTrigger2),
@@ -140,9 +140,9 @@ fn default_hotkey(a: Action) -> Option<PadButton> {
     }
 }
 
-/// Przypisanie przycisków pada: 10 przycisków konsoli (kolejność jak `Action::ALL`) i skróty z
-/// [`PAD_HOTKEYS`]. Jak przy klawiszach: zajęty przycisk zamienia się miejscami, a każdy przycisk
-/// konsoli zawsze coś ma.
+/// Gamepad button assignment: 10 console buttons (order as in `Action::ALL`) and the shortcuts from
+/// [`PAD_HOTKEYS`]. As with keys, a button already in use is swapped, and every console
+/// button always has something.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PadMap {
     btn: [PadButton; Action::CONSOLE_BUTTONS],
@@ -167,12 +167,12 @@ impl PadMap {
         }
     }
 
-    /// Czy tę akcję da się przypisać do pada.
+    /// Whether this action can be assigned to the gamepad.
     pub fn bindable(a: Action) -> bool {
         Self::slot(a).is_some() || Self::hot_slot(a).is_some()
     }
 
-    /// Indeks przycisku konsoli; `None` dla skrótów emulatora.
+    /// Index of the console button; `None` for emulator shortcuts.
     fn slot(a: Action) -> Option<usize> {
         Action::ALL
             .iter()
@@ -206,9 +206,9 @@ impl PadMap {
         }
     }
 
-    /// Przypisuje przycisk pada; zwraca akcję, z którą się zamienił (jeśli była). `Err` z
-    /// właścicielem przycisku oznacza odmowę: pusty skrót nie może zabrać przycisku konsoli,
-    /// bo ta zostałaby bez niczego. Dla akcji spoza pada nic nie robi.
+    /// Assigns a gamepad button; returns the action it was swapped with (if any). `Err` with the
+    /// button's owner means a refusal: an empty shortcut cannot take a console button's assignment,
+    /// because that one would be left with nothing. Does nothing for actions that are not for the gamepad.
     pub fn set(&mut self, a: Action, b: PadButton) -> Result<Option<Action>, Action> {
         if !Self::bindable(a) {
             return Ok(None);
@@ -225,7 +225,7 @@ impl PadMap {
         Ok(other)
     }
 
-    /// Zostawia skrót bez przycisku (przycisków konsoli nie da się opróżnić).
+    /// Leaves a shortcut without a button (console buttons cannot be emptied).
     pub fn clear(&mut self, a: Action) {
         if let Some(i) = Self::hot_slot(a) {
             self.hot[i] = None;
@@ -236,8 +236,8 @@ impl PadMap {
         *self == Self::default()
     }
 
-    /// Wiersze `pad_<id>=<przycisk>` do pliku ustawień (tylko zmienione względem domyślnych);
-    /// `none` to skrót celowo bez przycisku.
+    /// Lines `pad_<id>=<button>` for the settings file (only those changed from the default);
+    /// `none` is a shortcut deliberately left without a button.
     pub fn to_lines(&self) -> String {
         let mut out = String::new();
         for (i, b) in self.btn.iter().enumerate() {
@@ -255,7 +255,7 @@ impl PadMap {
         out
     }
 
-    /// Wczytuje jeden wiersz ustawień; `true`, jeśli rozpoznano.
+    /// Reads one line of the settings; `true` if it was recognised.
     pub fn parse_line(&mut self, key: &str, value: &str) -> bool {
         let Some(id) = key.strip_prefix("pad_") else {
             return false;
@@ -273,12 +273,12 @@ impl PadMap {
         let Some(b) = PadButton::from_name(value) else {
             return false;
         };
-        // Skrót nie może przestawić przycisku konsoli (taki wiersz nie powstaje przy zapisie).
+        // A shortcut cannot displace a console button (such a line is never produced on saving).
         if Self::hot_slot(a).is_some() && self.holder(b).is_some_and(|o| Self::slot(o).is_some()) {
             return false;
         }
-        // Przycisk konsoli ma pierwszeństwo przed skrótem: ustawienia sprzed skrótów na padzie
-        // (np. L na L2) mają działać jak dotąd, a skrót po prostu traci przycisk.
+        // A console button takes precedence over a shortcut: settings from before gamepad shortcuts
+        // (e.g. L on L2) are to work as before, and the shortcut simply loses its button.
         if Self::slot(a).is_some()
             && let Some(o) = self.holder(b)
         {
@@ -288,13 +288,13 @@ impl PadMap {
         true
     }
 
-    /// Skrót przypisany do tego przycisku.
+    /// The shortcut assigned to this button.
     pub fn hotkey_for(&self, b: PadButton) -> Option<Action> {
         let i = self.hot.iter().position(|x| *x == Some(b))?;
         Some(PAD_HOTKEYS[i])
     }
 
-    /// Skróty wciśnięte na padzie: bit `i` = `PAD_HOTKEYS[i]`.
+    /// Shortcuts pressed on the gamepad: bit `i` = `PAD_HOTKEYS[i]`.
     fn hotkey_mask(&self, pressed: impl Fn(PadButton) -> bool) -> u16 {
         self.hot
             .iter()
@@ -303,7 +303,7 @@ impl PadMap {
             .fold(0, |acc, (i, _)| acc | 1 << i)
     }
 
-    /// Maska przycisków GBA dla zbioru wciśniętych przycisków pada.
+    /// Mask of GBA buttons for a set of pressed gamepad buttons.
     fn mask(&self, pressed: impl Fn(PadButton) -> bool) -> u16 {
         self.btn
             .iter()
@@ -314,12 +314,12 @@ impl PadMap {
     }
 }
 
-/// Martwa strefa gałki analogowej.
+/// Dead zone of the analogue stick.
 const STICK_DEADZONE: f32 = 0.5;
-/// Martwa strefa prawej gałki (czujniki ruchu): tu liczy się też małe wychylenie.
+/// Dead zone of the right stick (motion sensors): small deflections matter here too.
 const TILT_DEADZONE: f32 = 0.12;
 
-/// Wychylenie gałki jako wartość czujnika w tysięcznych.
+/// Stick deflection as a sensor value in thousandths.
 fn tilt_amount(v: f32) -> i16 {
     if v.abs() < TILT_DEADZONE {
         0
@@ -330,7 +330,7 @@ fn tilt_amount(v: f32) -> i16 {
 
 pub struct Pads {
     gilrs: Option<Gilrs>,
-    /// Wibracja kontrolera (silnik w kartridżu: Drill Dozer, WarioWare: Twisted!).
+    /// Controller vibration (motor in the cartridge: Drill Dozer, WarioWare: Twisted!).
     rumble: Option<Effect>,
     rumble_on: bool,
 }
@@ -359,8 +359,8 @@ impl Pads {
         }
     }
 
-    /// Przetwarza zdarzenia (odświeża stany przycisków) i zwraca przyciski naciśnięte od
-    /// ostatniego wywołania – z nich biorą się skróty i przypisywanie w ustawieniach.
+    /// Processes events (refreshes the button states) and returns the buttons pressed since
+    /// the last call, which feed the shortcuts and the assignment in the settings.
     pub fn poll(&mut self) -> Vec<PadButton> {
         let mut pressed = Vec::new();
         if let Some(g) = &mut self.gilrs {
@@ -373,9 +373,9 @@ impl Pads {
         pressed
     }
 
-    /// Włącza lub wyłącza wibrację na wszystkich kontrolerach, które ją obsługują. Efekt budujemy
-    /// przy każdym włączeniu, więc pady podłączone w trakcie gry też zadrżą. Błędy ignorujemy –
-    /// brak wibracji nie powinien psuć gry.
+    /// Turns vibration on or off on all controllers that support it. The effect is built
+    /// every time it is turned on, so gamepads connected during play vibrate too. Errors are ignored:
+    /// missing vibration should not spoil the game.
     pub fn set_rumble(&mut self, on: bool) {
         if on == self.rumble_on {
             return;
@@ -414,7 +414,7 @@ impl Pads {
         }
     }
 
-    /// Nazwy podłączonych kontrolerów (do pokazania w ustawieniach).
+    /// Names of connected controllers (to show in the settings).
     pub fn names(&self) -> Vec<String> {
         self.gilrs
             .as_ref()
@@ -422,7 +422,7 @@ impl Pads {
             .unwrap_or_default()
     }
 
-    /// Wciśnięte skróty (bity jak w [`PAD_HOTKEYS`]) na którymkolwiek kontrolerze.
+    /// Pressed shortcuts (bits as in [`PAD_HOTKEYS`]) on any controller.
     pub fn hotkeys(&self, map: &PadMap) -> u16 {
         let Some(g) = &self.gilrs else { return 0 };
         g.gamepads().fold(0, |acc, (_, pad)| {
@@ -430,13 +430,13 @@ impl Pads {
         })
     }
 
-    /// Przechył z prawej gałki (w prawo i w dół dodatnie) – największe wychylenie z padów.
+    /// Tilt from the right stick (right and down positive): the largest deflection among the gamepads.
     pub fn tilt(&self) -> (i16, i16) {
         let mut out = (0i16, 0i16);
         if let Some(g) = &self.gilrs {
             for (_, pad) in g.gamepads() {
                 let x = tilt_amount(pad.value(Axis::RightStickX));
-                // W gilrs góra jest dodatnia, w czujniku – dół.
+                // In gilrs up is positive, in the sensor down.
                 let y = tilt_amount(-pad.value(Axis::RightStickY));
                 if x.unsigned_abs() > out.0.unsigned_abs() {
                     out.0 = x;
@@ -449,7 +449,7 @@ impl Pads {
         out
     }
 
-    /// Łączny stan wszystkich podłączonych kontrolerów (po `poll`).
+    /// Combined state of all connected controllers (after `poll`).
     pub fn read(&self, map: &PadMap) -> u16 {
         let mut keys = 0;
         if let Some(g) = &self.gilrs {
@@ -548,14 +548,14 @@ mod tests {
         let mut m = PadMap::default();
         assert_eq!(m.set(Action::SaveState, PadButton::East), Err(Action::A));
         assert!(m.is_default());
-        // Skrót z przyciskiem zamienia się z konsolą: A dostaje dawny przycisk turbo.
+        // A shortcut with a button is swapped with the console: A gets the former turbo button.
         assert_eq!(
             m.set(Action::TurboHold, PadButton::East),
             Ok(Some(Action::A))
         );
         assert_eq!(m.get(Action::A), Some(PadButton::RightTrigger2));
         assert_eq!(m.get(Action::TurboHold), Some(PadButton::East));
-        // Między skrótami wolno też zabierać „na pusto”.
+        // Between shortcuts a button may also be taken, leaving the other one empty.
         assert_eq!(
             m.set(Action::Pause, PadButton::LeftTrigger2),
             Ok(Some(Action::Rewind))
@@ -576,11 +576,11 @@ mod tests {
         }
         assert_eq!(back, m);
 
-        // Plik sprzed skrótów: L przeniesione na L2 (wtedy wolny).
+        // File from before shortcuts: L moved to L2 (free at that time).
         let mut old = PadMap::default();
         assert!(old.parse_line("pad_l", "L2"));
         assert_eq!(old.get(Action::L), Some(PadButton::LeftTrigger2));
-        assert_eq!(old.get(Action::Rewind), None, "skrót ustępuje");
+        assert_eq!(old.get(Action::Rewind), None, "the shortcut gives way");
         assert!(!old.parse_line("pad_reset", "North"));
         assert!(!old.parse_line("pad_save_state", "??"));
     }
@@ -602,7 +602,7 @@ mod tests {
     fn garbage_lines_are_ignored() {
         let mut m = PadMap::default();
         assert!(!m.parse_line("pad_reset", "South"));
-        assert!(!m.parse_line("pad_pause", "South"), "przycisk konsoli");
+        assert!(!m.parse_line("pad_pause", "South"), "console button");
         assert!(!m.parse_line("pad_rewind", "South"));
         assert!(!m.parse_line("pad_a", "Banana"));
         assert!(!m.parse_line("key_a", "South"));
@@ -617,7 +617,7 @@ mod tests {
         }
     }
 
-    /// Każdy układ, który da się wyklikać, musi po zapisie i wczytaniu wrócić identyczny.
+    /// Every layout that can be clicked together must come back identical after saving and loading.
     #[test]
     fn any_clicked_layout_survives_saving_and_loading() {
         let mut state = 0x9E37_79B9u32;
@@ -647,7 +647,7 @@ mod tests {
                 let (key, value) = line.split_once('=').unwrap();
                 loaded.parse_line(key, value);
             }
-            assert_eq!(loaded, map, "runda {round}:\n{text}");
+            assert_eq!(loaded, map, "round {round}:\n{text}");
         }
     }
 }

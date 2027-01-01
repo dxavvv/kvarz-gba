@@ -1,26 +1,25 @@
-//! Sprzęt w kartridżu poza pamięcią zapisu: silnik wibracji, żyroskop i czujnik słońca na porcie
-//! GPIO (0x080000C4–C9) oraz przechyłomierz w obszarze SRAM. Opis: GBATEK, rozdziały
-//! „GBA Cart I/O Port (GPIO)”, „Gyro Sensor”, „Solar Sensor” i „Tilt Sensor”.
-//!
+//! Cartridge hardware other than save memory: the rumble motor, gyroscope and solar sensor on the GPIO
+//! port (0x080000C4–C9) and the tilt sensor in the SRAM area. Described in GBATEK, chapters
+//! "GBA Cart I/O Port (GPIO)", "Gyro Sensor", "Solar Sensor" and "Tilt Sensor".
 
 use crate::state::{Snapshot, StateReader, StateWriter};
 
-/// Najwyższy poziom światła w [`SensorInput::light`].
+/// The highest light level in [`SensorInput::light`].
 pub const MAX_LIGHT: u8 = 10;
 
-/// Co gracz „robi” z kartridżem; podawane przez frontend.
+/// What the player "does" with the cartridge; supplied by the frontend.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SensorInput {
-    /// Obrót wokół osi patrzenia, -1000..=1000; dodatni = zgodnie z ruchem wskazówek zegara.
+    /// Rotation around the viewing axis, -1000..=1000; positive = clockwise.
     pub rotation: i16,
-    /// Przechył w poziomie i w pionie, -1000..=1000; dodatni = w prawo / w dół.
+    /// Horizontal and vertical tilt, -1000..=1000; positive = right / down.
     pub tilt_x: i16,
     pub tilt_y: i16,
-    /// Jasność: 0 (ciemno) ..= [`MAX_LIGHT`] (pełne słońce).
+    /// Brightness: 0 (dark) ..= [`MAX_LIGHT`] (full sun).
     pub light: u8,
 }
 
-/// Który sprzęt ma kartridż.
+/// Which hardware the cartridge has.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Hardware {
     pub rumble: bool,
@@ -30,7 +29,7 @@ pub struct Hardware {
 }
 
 impl Hardware {
-    /// Rozpoznaje grę po kodzie z nagłówka (bajty 0xAC..0xAE, bez litery regionu).
+    /// Recognises the game by the code in the header (bytes 0xAC..0xAE, without the region letter).
     pub fn detect(rom: &[u8]) -> Hardware {
         let code = rom.get(0xAC..0xAF).unwrap_or_default();
         Hardware {
@@ -50,10 +49,10 @@ impl Hardware {
     }
 }
 
-/// Położenie spoczynkowe i pełne wychylenie żyroskopu (wartości z 12-bitowego przetwornika).
+/// Resting position and full deflection of the gyroscope (values from a 12-bit converter).
 const GYRO_CENTER: i32 = 0x6C0;
 const GYRO_RANGE: i32 = 0x200;
-/// Czujnik słońca zwraca tym mniej, im jaśniej.
+/// The solar sensor returns less the brighter it is.
 const SOLAR_DARK: u16 = 0xE8;
 const SOLAR_BRIGHT: u16 = 0x50;
 const TILT_CENTER: i32 = 0x3A0;
@@ -63,11 +62,11 @@ fn scaled(center: i32, range: i32, amount: i16) -> u16 {
     (center + i32::from(amount.clamp(-1000, 1000)) * range / 1000) as u16
 }
 
-/// Port GPIO: cztery linie, których kierunek ustawia gra.
+/// GPIO port: four lines whose direction is set by the game.
 pub(crate) struct Port {
     hardware: Hardware,
     data: u8,
-    /// Bit ustawiony = linia jest wyjściem konsoli.
+    /// Bit set = the line is an output of the console.
     direction: u8,
     readable: bool,
     gyro_shift: u16,
@@ -78,7 +77,7 @@ pub(crate) struct Port {
 }
 
 impl Port {
-    /// Bit 3: silnik wibracji (wyjście) albo sygnał czujnika słońca (wejście).
+    /// Bit 3: rumble motor (output) or the solar sensor signal (input).
     const MOTOR: u8 = 8;
 
     pub(crate) fn new(hardware: Hardware) -> Self {
@@ -95,7 +94,7 @@ impl Port {
         }
     }
 
-    /// Zapis rejestru portu (`offset` = 0xC4, 0xC6 albo 0xC8).
+    /// Writes a port register (`offset` = 0xC4, 0xC6 or 0xC8).
     pub(crate) fn write(&mut self, offset: u32, value: u16, input: &SensorInput) {
         match offset {
             0xC4 => {
@@ -108,11 +107,11 @@ impl Port {
         }
     }
 
-    /// Układy w kartridżu widzą linie, które konsola wystawia.
+    /// The chips in the cartridge see the lines that the console drives.
     fn drive(&mut self, input: &SensorInput) {
         let pins = self.data & self.direction;
         if self.hardware.gyro {
-            // Bit 0: start przetwarzania; bit 1: zegar, na opadającym zboczu kolejny bit.
+            // Bit 0: start of conversion; bit 1: clock, the next bit on the falling edge.
             if pins & 1 != 0 {
                 self.gyro_shift = scaled(GYRO_CENTER, GYRO_RANGE, input.rotation);
             }
@@ -122,9 +121,9 @@ impl Port {
             }
             self.gyro_clock = clock;
         }
-        // Bit 2 to CS zegara (Boktai ma oba układy na jednym porcie): czujnik milczy, gdy wysoki.
+        // Bit 2 is the clock chip's CS (Boktai has both chips on one port): the sensor is silent when it is high.
         if self.hardware.solar && pins & 4 == 0 {
-            // Bit 1: zerowanie licznika; bit 0: zegar licznika.
+            // Bit 1: counter reset; bit 0: counter clock.
             if pins & 2 != 0 {
                 self.solar_count = 0;
                 let level = u16::from(input.light.min(MAX_LIGHT));
@@ -139,7 +138,7 @@ impl Port {
         }
     }
 
-    /// Stan linii będących wejściami konsoli (bity 0–3).
+    /// State of the lines that are inputs of the console (bits 0–3).
     pub(crate) fn inputs(&self) -> u8 {
         let mut pins = 0;
         if self.hardware.gyro {
@@ -151,7 +150,7 @@ impl Port {
         pins & !self.direction
     }
 
-    /// Odczyt rejestru; `None`, gdy port jest tylko do zapisu (widać wtedy zwykły ROM).
+    /// Reads a register; `None` when the port is write-only (ordinary ROM is then visible).
     pub(crate) fn read(&self, offset: u32) -> Option<u16> {
         if !self.readable {
             return None;
@@ -169,8 +168,8 @@ impl Port {
     }
 }
 
-/// Do save state'u trafia głównie to, co gra ustawia raz na początku (kierunek linii, włączony
-/// odczyt) – bez tego po wczytaniu stanu w świeżo uruchomionej grze czujnik by milczał.
+/// The save state holds mainly what the game sets once at the start (line directions, reading
+/// enabled); without it the sensor would stay silent after loading a state into a freshly started game.
 impl Snapshot for Port {
     fn save(&self, w: &mut StateWriter) {
         w.u8(self.data);
@@ -195,7 +194,7 @@ impl Snapshot for Port {
     }
 }
 
-/// Przechyłomierz: rejestry o szerokości bajtu pod 0x0E008000–0x0E008500.
+/// Tilt sensor: byte-wide registers at 0x0E008000–0x0E008500.
 pub(crate) struct Tilt {
     armed: bool,
     x: u16,
@@ -223,11 +222,11 @@ impl Tilt {
         }
     }
 
-    /// `None` = adres nie należy do czujnika.
+    /// `None` = the address does not belong to the sensor.
     pub(crate) fn read(&self, offset: u32) -> Option<u8> {
         match offset {
             0x8200 => Some(self.x as u8),
-            // Bit 7: pomiar gotowy (u nas zawsze natychmiast).
+            // Bit 7: measurement ready (always immediately here).
             0x8300 => Some((self.x >> 8) as u8 & 0xF | 0x80),
             0x8400 => Some(self.y as u8),
             0x8500 => Some((self.y >> 8) as u8 & 0xF),
@@ -274,7 +273,7 @@ mod tests {
         assert_eq!(Hardware::detect(&[]), Hardware::default());
     }
 
-    /// Procedura `read_gyro` z GBATEK, krok po kroku.
+    /// The `read_gyro` procedure from GBATEK, step by step.
     fn read_gyro(port: &mut Port, input: &SensorInput) -> u16 {
         port.write(0xC8, 1, input);
         port.write(0xC6, 0x0B, input);
@@ -303,7 +302,7 @@ mod tests {
         input.rotation = -500;
         assert_eq!(read_gyro(&mut port, &input), 0x5C0);
         input.rotation = i16::MIN;
-        assert_eq!(read_gyro(&mut port, &input), 0x4C0, "wartość przycięta");
+        assert_eq!(read_gyro(&mut port, &input), 0x4C0, "value clamped");
     }
 
     #[test]
@@ -317,7 +316,7 @@ mod tests {
         assert!(!port.motor());
     }
 
-    /// Przykładowa procedura z GBATEK: liczy kroki licznika do momentu zapalenia flagi.
+    /// The example procedure from GBATEK: counts counter steps until the flag lights up.
     fn read_solar(port: &mut Port, input: &SensorInput) -> u16 {
         port.write(0xC8, 1, input);
         port.write(0xC6, 7, input);
@@ -347,7 +346,7 @@ mod tests {
         input.light = 5;
         assert_eq!(read_solar(&mut port, &input), 0x9B);
         input.light = 255;
-        assert_eq!(read_solar(&mut port, &input), 0x4F, "poziom przycięty");
+        assert_eq!(read_solar(&mut port, &input), 0x4F, "level clamped");
     }
 
     #[test]
@@ -355,7 +354,7 @@ mod tests {
         let mut port = Port::new(hardware(b"U3IE"));
         let input = SensorInput::default();
         assert_eq!(read_solar(&mut port, &input), 0xE7);
-        // Transmisja RTC (CS wysoki) nie może ruszać licznika ani go zerować.
+        // An RTC transmission (CS high) must not advance or reset the counter.
         port.write(0xC6, 7, &input);
         for pins in [5, 4, 7, 6, 5] {
             port.write(0xC4, pins, &input);
@@ -379,9 +378,9 @@ mod tests {
             (x, y)
         };
         assert_eq!(read(&tilt), (0x3A0, 0x3A0));
-        assert_eq!(tilt.read(0x8300).unwrap() & 0x80, 0x80, "gotowy");
+        assert_eq!(tilt.read(0x8300).unwrap() & 0x80, 0x80, "ready");
         tilt.write(0x8100, 0xAA, &input);
-        assert_eq!(read(&tilt), (0x3A0, 0x3A0), "bez 0x55 nic się nie dzieje");
+        assert_eq!(read(&tilt), (0x3A0, 0x3A0), "without 0x55 nothing happens");
         tilt.write(0x8000, 0x55, &input);
         tilt.write(0x8100, 0xAA, &input);
         assert_eq!(read(&tilt), (0x480, 0x2C0));

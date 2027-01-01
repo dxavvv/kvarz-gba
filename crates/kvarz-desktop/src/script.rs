@@ -1,5 +1,5 @@
-//! Skrypt wciskania klawiszy do testów automatycznych: `120+10=start,200+5=a+b`
-//! znaczy „od klatki 120 przez 10 klatek trzymaj Start, od 200 przez 5 klatek A i B”.
+//! Key press script for automated tests: `120+10=start,200+5=a+b`
+//! means "from frame 120 hold Start for 10 frames, from 200 hold A and B for 5 frames".
 
 use gba_core::gba::key;
 
@@ -31,7 +31,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
     for part in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         let (when, keys) = part
             .split_once('=')
-            .ok_or_else(|| format!("brak '=' w „{part}”"))?;
+            .ok_or_else(|| format!("missing '=' in \"{part}\""))?;
         let (from, len) = match when.split_once('+') {
             Some((f, l)) => (f, l),
             None => (when, "1"),
@@ -46,7 +46,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             .map_err(|_| format!("bad duration in \"{part}\""))?;
         let mut mask = 0;
         for name in keys.split('+') {
-            mask |= key_by_name(name).ok_or_else(|| format!("nieznany klawisz „{name}”"))?;
+            mask |= key_by_name(name).ok_or_else(|| format!("unknown key \"{name}\""))?;
         }
         steps.push(Step {
             from,
@@ -57,7 +57,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
     Ok(steps)
 }
 
-/// Maska klawiszy trzymanych w danej klatce.
+/// Mask of the keys held in a given frame.
 pub fn keys_at(steps: &[Step], frame: u32) -> u16 {
     steps
         .iter()
@@ -84,7 +84,7 @@ mod tests {
 
     #[test]
     fn bad_scripts_are_reported() {
-        assert!(parse("12=banan").is_err());
+        assert!(parse("12=banana").is_err());
         assert!(parse("x+1=a").is_err());
         assert!(parse("12 a").is_err());
         assert!(parse("").unwrap().is_empty());

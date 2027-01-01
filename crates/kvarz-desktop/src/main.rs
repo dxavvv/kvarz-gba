@@ -1,4 +1,4 @@
-//! Kvarz – emulator Game Boy Advance. Frontend desktopowy (egui).
+//! Kvarz, a Game Boy Advance emulator. Desktop frontend (egui).
 
 mod app;
 mod audio;
@@ -153,7 +153,7 @@ fn parse_args() -> Result<Options, String> {
                     let bit = match l.trim() {
                         "0" | "1" | "2" | "3" => 8 + l.trim().parse::<u16>().unwrap_or(0),
                         "obj" => 12,
-                        other => return Err(format!("nieznana warstwa: {other} (0-3 lub obj)")),
+                        other => return Err(format!("unknown layer: {other} (0-3 or obj)")),
                     };
                     opts.layers &= !(1 << bit);
                 }
@@ -184,7 +184,7 @@ fn parse_args() -> Result<Options, String> {
             }
             "--link-join" => opts.link_join = Some(value("--link-join")?),
             "--open" => opts.open = value("--open")?.split(',').map(str::to_owned).collect(),
-            s if s.starts_with('-') => return Err(format!("nieznana opcja: {s}")),
+            s if s.starts_with('-') => return Err(format!("unknown option: {s}")),
             _ => opts.rom = Some(PathBuf::from(a)),
         }
     }
@@ -221,8 +221,8 @@ fn main() {
     }
 }
 
-/// Po dwukliku nie ma terminala, więc awaria byłaby niema: zapisujemy ją do `crash.log` obok
-/// ustawień i pokazujemy okienko.
+/// After a double click there is no terminal, so a crash would be silent: we write it to `crash.log` next to
+/// the settings and show a message box.
 fn report_crashes() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -254,7 +254,7 @@ fn run_gui(opts: Options) -> Result<(), String> {
         .with_inner_size(size)
         .with_min_inner_size([520.0, 420.0])
         .with_icon(eframe::egui::IconData {
-            // 64×64 RGBA wygenerowane z logo przez tools/make_icon.py
+            // 64×64 RGBA generated from the logo by tools/make_icon.py
             rgba: include_bytes!("../assets/icon-64.rgba").to_vec(),
             width: 64,
             height: 64,
@@ -292,7 +292,7 @@ fn run_gui(opts: Options) -> Result<(), String> {
     .map_err(|e| format!("can't open the window: {e}"))
 }
 
-/// Rozmiar okna dla danej skali ekranu gry: obraz + panel boczny + menu i pasek stanu.
+/// Window size for a given scale of the game screen: picture + side panel + menu and status bar.
 fn egui_size(scale: u32) -> [f32; 2] {
     let n = scale.clamp(1, 8) as f32;
     [WIDTH as f32 * n + 320.0, HEIGHT as f32 * n + 110.0]
@@ -333,7 +333,7 @@ fn run_headless(rom_path: &Path, frames: u32, opts: &Options) -> Result<(), Stri
         gba.run_frame();
         gba.drain_audio(&mut audio);
         if opts.wav.is_none() {
-            audio.clear(); // bez nagrywania nie trzymamy próbek w pamięci
+            audio.clear(); // without recording we do not keep samples in memory
         }
     }
     if let Some(path) = &opts.wav {

@@ -1,8 +1,8 @@
-//! APU: 4 kanały PSG (2× prostokąt, wave, szum) + 2 kanały Direct Sound (FIFO A/B).
+//! APU: 4 PSG channels (2× square, wave, noise) + 2 Direct Sound channels (FIFO A/B).
 //!
-//! Wyjście to stereo `f32` w zakresie −1..1 z częstotliwością [`SAMPLE_RATE`]
-//! (jedna próbka co 256 cykli CPU). Rejestry dźwięku leżą w tablicy I/O
-//! magistrali; `Apu` dostaje ją przy każdym zapisie i przy generowaniu próbek.
+//! The output is stereo `f32` in the range −1..1 at [`SAMPLE_RATE`]
+//! (one sample every 256 CPU cycles). The sound registers live in the I/O array
+//! of the bus; `Apu` receives it on every write and when generating samples.
 
 use std::collections::VecDeque;
 
@@ -10,7 +10,7 @@ use crate::state::{Snapshot, StateReader, StateWriter};
 
 pub const SAMPLE_RATE: u32 = 65_536;
 const CYCLES_PER_SAMPLE: u32 = 256;
-/// Granulacja symulacji kanałów; 4 kroki na próbkę dają uśrednianie (mniej aliasingu).
+/// Granularity of the channel simulation; 4 steps per sample give averaging (less aliasing).
 const SLICE: u32 = 64;
 const FRAME_SEQ_CYCLES: u32 = 32_768; // 512 Hz
 
@@ -74,7 +74,7 @@ struct Square {
     timer: i32,
     step: u8,
     env: Envelope,
-    // sweep (tylko kanał 1)
+    // sweep (channel 1 only)
     sweep_shift: u8,
     sweep_decrease: bool,
     sweep_period: u8,
@@ -290,7 +290,7 @@ impl Noise {
     }
 }
 
-/// Kolejka FIFO Direct Sound (32 bajty, próbki 8-bit ze znakiem).
+/// Direct Sound FIFO queue (32 bytes, signed 8-bit samples).
 #[derive(Default)]
 struct Fifo {
     queue: VecDeque<i8>,
@@ -309,7 +309,7 @@ impl Fifo {
         self.current = 0;
     }
 
-    /// Pobiera następną próbkę (przy przepełnieniu timera). `true` = trzeba dosłać dane DMA.
+    /// Takes the next sample (on timer overflow). `true` = more data must be sent by DMA.
     fn pop(&mut self) -> bool {
         if let Some(s) = self.queue.pop_front() {
             self.current = s;
@@ -319,7 +319,7 @@ impl Fifo {
 }
 
 pub struct Apu {
-    /// Próbki stereo (L, R, L, R, …) czekające na odebranie przez frontend.
+    /// Stereo samples (L, R, L, R, …) waiting to be collected by the frontend.
     pub out: Vec<f32>,
     sq1: Square,
     sq2: Square,
@@ -332,11 +332,11 @@ pub struct Apu {
     seq_step: u8,
     sample_cycles: u32,
     acc: [u32; 4],
-    /// Ile plastrów PSG zsumowano w `acc` od ostatniej próbki miksera.
+    /// How many PSG slices have been summed in `acc` since the last mixer sample.
     acc_slices: u32,
-    /// Cykle od ostatniej próbki miksera (jej okres wynika z SOUNDBIAS).
+    /// Cycles since the last mixer sample (its period follows from SOUNDBIAS).
     mix_cycles: u32,
-    /// Suma i liczba próbek miksera od ostatniej próbki wyjściowej oraz ostatnia próbka.
+    /// Sum and number of mixer samples since the last output sample, and the last sample.
     win_sum: [f32; 2],
     win_n: u32,
     hold: [f32; 2],
@@ -378,7 +378,7 @@ impl Apu {
         }
     }
 
-    /// Bity statusu kanałów dla odczytu SOUNDCNT_X (bity 0..3).
+    /// Channel status bits for reading SOUNDCNT_X (bits 0..3).
     pub fn status(&self) -> u8 {
         self.sq1.enabled as u8
             | (self.sq2.enabled as u8) << 1
@@ -392,8 +392,8 @@ impl Apu {
         self.fifo[which].push(byte);
     }
 
-    /// Przepełnienie timera `timer` (0/1): pobiera próbki do FIFO, które z niego korzystają.
-    /// Zwraca, które FIFO potrzebują DMA.
+    /// Overflow of timer `timer` (0/1): takes samples from the FIFOs that use it.
+    /// Returns which FIFOs need DMA.
     pub fn on_timer_overflow(&mut self, timer: usize, io: &[u8]) -> [bool; 2] {
         let cnt_h = io16(io, 0x82);
         let mut need = [false; 2];
@@ -411,7 +411,7 @@ impl Apu {
 
     // ---- Wave RAM -----------------------------------------------------------------
 
-    /// Wave RAM dostępna dla CPU to ta *nieodtwarzana* bank.
+    /// The wave RAM accessible to the CPU is the bank that is *not* being played.
     pub fn wave_ram_read(&self, offset: usize, io: &[u8]) -> u8 {
         let bank = 1 - self.playing_bank(io);
         self.wave_ram[bank][offset & 15]
@@ -426,9 +426,9 @@ impl Apu {
         ((io16(io, 0x70) >> 6) & 1) as usize
     }
 
-    // ---- zapisy rejestrów -------------------------------------------------------------
+    // ---- register writes -------------------------------------------------------------
 
-    /// Wywoływane po zapisie bajtu pod `off` (offset w I/O, 0x60..=0x88).
+    /// Called after a byte is written at `off` (offset within I/O, 0x60..=0x88).
     pub fn on_register_write(&mut self, off: usize, io: &[u8]) {
         let high = off & 1 == 1;
         match off & !1 {
@@ -495,7 +495,7 @@ impl Apu {
                 }
             }
             0x84 if io16(io, 0x84) & 0x80 == 0 => {
-                // Wyłączenie zasilania APU zeruje kanały PSG.
+                // Turning the APU power off clears the PSG channels.
                 self.sq1.enabled = false;
                 self.sq2.enabled = false;
                 self.wave.enabled = false;
@@ -522,7 +522,7 @@ impl Apu {
         }
     }
 
-    // ---- generowanie dźwięku ---------------------------------------------------------------
+    // ---- sound generation ---------------------------------------------------------------
 
     pub fn advance(&mut self, cycles: u32, io: &[u8]) {
         self.pending += cycles;
@@ -554,8 +554,8 @@ impl Apu {
 
         self.acc_slices += 1;
 
-        // Mikser próbkuje wyjście co 512/256/128/64 cykli – bity 14–15 SOUNDBIAS (GBATEK:
-        // „GBA Sound Control Registers"). Im szybciej, tym mniejsza rozdzielczość: 9/8/7/6 bitów.
+        // The mixer samples the output every 512/256/128/64 cycles: bits 14–15 of SOUNDBIAS (GBATEK:
+        // "GBA Sound Control Registers"). The faster, the lower the resolution: 9/8/7/6 bits.
         let res = (io16(io, 0x88) >> 14) & 3;
         let mix_period = 512 >> res;
         self.mix_cycles += SLICE;
@@ -572,8 +572,8 @@ impl Apu {
             self.win_n += 1;
         }
 
-        // Wyjście ma stałą częstotliwość: uśredniamy próbki miksera z okna (przy 32 kHz
-        // powtarzamy ostatnią – to samo robi przetwornik, trzymając wartość).
+        // The output has a fixed rate: we average the mixer samples in the window (at 32 kHz we
+        // repeat the last one, which is what the converter does by holding the value).
         self.sample_cycles += SLICE;
         if self.sample_cycles >= CYCLES_PER_SAMPLE {
             self.sample_cycles -= CYCLES_PER_SAMPLE;
@@ -645,7 +645,7 @@ impl Apu {
             }
         }
 
-        // Filtr górnoprzepustowy usuwa składową stałą (PSG nie jest wycentrowane).
+        // A high-pass filter removes the DC component (the PSG is not centred).
         let hp = |x: f32, prev_in: &mut f32, prev_out: &mut f32| {
             let y = x - *prev_in + 0.998 * *prev_out;
             *prev_in = x;
@@ -790,7 +790,7 @@ impl Snapshot for Fifo {
 }
 
 impl Snapshot for Apu {
-    /// Bufor `out` (niewysłane próbki) nie jest częścią stanu.
+    /// The `out` buffer (samples not yet sent) is not part of the state.
     fn save(&self, w: &mut StateWriter) {
         self.sq1.save(w);
         self.sq2.save(w);
@@ -873,12 +873,8 @@ mod tests {
             apu.on_register_write(0x62, &io);
             apu.on_register_write(0x65, &io);
             apu.advance(256 * 40, &io);
-            assert_eq!(
-                apu.out.len(),
-                80,
-                "stała częstotliwość wyjścia przy res={res}"
-            );
-            // Próbki miksera leżą na siatce 1/(256 >> res); wyjście uśrednia ich 1, 1, 2 lub 4.
+            assert_eq!(apu.out.len(), 80, "fixed output rate at res={res}");
+            // Mixer samples lie on a 1/(256 >> res) grid; the output averages 1, 1, 2 or 4 of them.
             let grid = ((256 >> res) * (1 << res.saturating_sub(1))) as f32;
             assert!(
                 apu.out
@@ -894,16 +890,19 @@ mod tests {
         let mut apu = Apu::new();
         let mut io = vec![0u8; 0x400];
         set16(&mut io, 0x84, 0x80); // master on
-        set16(&mut io, 0x80, 0xFF77); // wszystkie kanały L/R, głośność max
+        set16(&mut io, 0x80, 0xFF77); // all channels L/R, maximum volume
         set16(&mut io, 0x82, 0x0002); // PSG 100%
-        set16(&mut io, 0x62, 0xF080); // duty 50%, głośność 15, bez envelope
+        set16(&mut io, 0x62, 0xF080); // duty 50%, volume 15, no envelope
         set16(&mut io, 0x64, 0x8400); // freq=0x400, trigger
         apu.on_register_write(0x62, &io);
         apu.on_register_write(0x65, &io);
         assert_eq!(apu.status() & 1, 1);
         apu.advance(512 * 200, &io);
         let max = apu.out.iter().cloned().fold(0.0f32, |a, b| a.max(b.abs()));
-        assert!(max > 0.01, "kanał powinien generować sygnał, max={max}");
+        assert!(
+            max > 0.01,
+            "the channel should generate a signal, max={max}"
+        );
     }
 
     #[test]
@@ -911,7 +910,7 @@ mod tests {
         let mut apu = Apu::new();
         let mut io = vec![0u8; 0x400];
         set16(&mut io, 0x84, 0x80);
-        set16(&mut io, 0x62, 0xF03F); // długość = 64-63 = 1 (≈ 1/256 s)
+        set16(&mut io, 0x62, 0xF03F); // length = 64-63 = 1 (≈ 1/256 s)
         set16(&mut io, 0x64, 0xC400); // trigger + length enable
         apu.on_register_write(0x62, &io);
         apu.on_register_write(0x65, &io);
@@ -925,16 +924,16 @@ mod tests {
         let mut apu = Apu::new();
         let mut io = vec![0u8; 0x400];
         set16(&mut io, 0x84, 0x80);
-        set16(&mut io, 0x82, 0x0000); // FIFO A używa timera 0
+        set16(&mut io, 0x82, 0x0000); // FIFO A uses timer 0
         for b in 0..20u8 {
             apu.fifo_write(0, b);
         }
-        assert_eq!(apu.on_timer_overflow(0, &io), [false, true]); // A: 19 > 16; B: pusta
+        assert_eq!(apu.on_timer_overflow(0, &io), [false, true]); // A: 19 > 16; B: empty
         for _ in 0..3 {
             apu.on_timer_overflow(0, &io);
         }
         assert!(apu.on_timer_overflow(0, &io)[0]);
-        // Timer 1 nie obsługuje FIFO A.
+        // Timer 1 does not serve FIFO A.
         assert!(!apu.on_timer_overflow(1, &io)[0]);
     }
 
@@ -949,7 +948,7 @@ mod tests {
         apu.advance(1024, &io);
         assert!(
             apu.out.iter().any(|&v| v > 0.1),
-            "próbka Direct Sound nie dotarła na wyjście"
+            "the Direct Sound sample did not reach the output"
         );
     }
 
@@ -957,8 +956,8 @@ mod tests {
     fn wave_ram_access_targets_inactive_bank() {
         let mut apu = Apu::new();
         let mut io = vec![0u8; 0x400];
-        apu.wave_ram_write(3, 0xAB, &io); // gra bank 0 -> CPU widzi bank 1
-        set16(&mut io, 0x70, 0x40); // gra bank 1 -> CPU widzi bank 0
+        apu.wave_ram_write(3, 0xAB, &io); // bank 0 is played -> the CPU sees bank 1
+        set16(&mut io, 0x70, 0x40); // bank 1 is played -> the CPU sees bank 0
         assert_eq!(apu.wave_ram_read(3, &io), 0);
         set16(&mut io, 0x70, 0x00);
         assert_eq!(apu.wave_ram_read(3, &io), 0xAB);

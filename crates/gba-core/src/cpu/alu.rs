@@ -1,6 +1,6 @@
-//! Czyste funkcje arytmetyczne i barrel shifter (bez dostępu do stanu CPU).
+//! Pure arithmetic functions and the barrel shifter (no access to the CPU state).
 
-/// `a + b + carry` z flagami. Zwraca `(wynik, C, V)`.
+/// `a + b + carry` with flags. Returns `(result, C, V)`.
 #[inline]
 pub fn add_with_carry(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
     let sum = a as u64 + b as u64 + carry as u64;
@@ -10,20 +10,20 @@ pub fn add_with_carry(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
     (res, c, v)
 }
 
-/// `a - b` jako `a + !b + 1` (C = brak pożyczki).
+/// `a - b` as `a + !b + 1` (C = no borrow).
 #[inline]
 pub fn sub_with_flags(a: u32, b: u32) -> (u32, bool, bool) {
     add_with_carry(a, !b, true)
 }
 
-/// `a - b - !carry` (SBC) jako `a + !b + carry`.
+/// `a - b - !carry` (SBC) as `a + !b + carry`.
 #[inline]
 pub fn sbc_with_flags(a: u32, b: u32, carry: bool) -> (u32, bool, bool) {
     add_with_carry(a, !b, carry)
 }
 
-/// LSL. `amount` pochodzi z rejestru (0..=255) lub z pola natychmiastowego.
-/// Zwraca `(wynik, nowe C)`.
+/// LSL. `amount` comes from a register (0..=255) or from an immediate field.
+/// Returns `(result, new C)`.
 #[inline]
 pub fn lsl(value: u32, amount: u32, carry: bool) -> (u32, bool) {
     match amount {
@@ -72,14 +72,14 @@ pub fn ror(value: u32, amount: u32, carry: bool) -> (u32, bool) {
     }
 }
 
-/// RRX: rotacja o 1 przez flagę C.
+/// RRX: rotation by 1 through the C flag.
 #[inline]
 pub fn rrx(value: u32, carry: bool) -> (u32, bool) {
     (((carry as u32) << 31) | (value >> 1), value & 1 != 0)
 }
 
-/// Shift kodowany w instrukcji ARM z **natychmiastową** ilością (bity 11..7).
-/// Dla pól równych 0 obowiązują wyjątki: LSR/ASR #0 = #32, ROR #0 = RRX.
+/// Shift encoded in an ARM instruction with an **immediate** amount (bits 11..7).
+/// Fields equal to 0 have exceptions: LSR/ASR #0 = #32, ROR #0 = RRX.
 pub fn shift_imm(kind: u32, value: u32, amount: u32, carry: bool) -> (u32, bool) {
     match kind & 3 {
         0 => lsl(value, amount, carry),
@@ -95,7 +95,7 @@ pub fn shift_imm(kind: u32, value: u32, amount: u32, carry: bool) -> (u32, bool)
     }
 }
 
-/// Shift z ilością w rejestrze (tylko 8 młodszych bitów; 0 = bez zmian).
+/// Shift by a register amount (only the low 8 bits; 0 = unchanged).
 pub fn shift_reg(kind: u32, value: u32, amount: u32, carry: bool) -> (u32, bool) {
     let amount = amount & 0xFF;
     match kind & 3 {

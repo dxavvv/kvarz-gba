@@ -1,4 +1,4 @@
-//! Okna diagnostyczne: rejestry CPU, wybrane rejestry I/O, paleta i kafelki VRAM.
+//! Diagnostic windows: CPU registers, selected I/O registers, palette and VRAM tiles.
 
 use std::sync::Arc;
 
@@ -8,17 +8,17 @@ use crate::emu::{DebugData, Shared};
 use crate::i18n::{t, tf};
 use crate::theme::{ACCENT, MUTED};
 
-/// Stan kontrolek przeglądarki kafelków.
+/// State of the tile viewer's controls.
 #[derive(Default)]
 pub struct View {
-    /// Który blok znaków (16 KiB) VRAM: 0–3 to tła, 4–5 to sprite'y (OBJ).
+    /// Which character block (16 KiB) of VRAM: 0–3 are backgrounds, 4–5 sprites (OBJ).
     block: usize,
     bpp8: bool,
     bank: usize,
     tiles_tex: Option<TextureHandle>,
 }
 
-/// Kolor 15-bitowy BGR555 → 8 bitów na kanał (z powieleniem górnych bitów, żeby biel była biała).
+/// 15-bit BGR555 colour → 8 bits per channel (repeating the top bits so that white is white).
 pub fn bgr555(c: u16) -> Color32 {
     let ch = |v: u16| ((v & 31) << 3 | (v & 31) >> 2) as u8;
     Color32::from_rgb(ch(c), ch(c >> 5), ch(c >> 10))
@@ -33,10 +33,10 @@ fn pal_entry(pal: &[u8], index: usize) -> u16 {
     }
 }
 
-/// Rysuje blok znaków 16 KiB jako obraz 256 px szerokości (32 kafelki w wierszu).
-/// `bpp8` – kafelki 8-bitowe (pełna paleta), inaczej 4-bitowe z bankiem `bank` (0–15).
-/// `obj_palette` – paleta sprite'ów (od indeksu 256) zamiast tła. Kolor 0 jest przezroczysty:
-/// rysujemy go ciemnym tłem w szachownicę, żeby było widać granice kafelków.
+/// Draws a 16 KiB character block as a picture 256 px wide (32 tiles per row).
+/// `bpp8`: 8-bit tiles (full palette), otherwise 4-bit ones with bank `bank` (0–15).
+/// `obj_palette`: the sprite palette (from index 256) instead of the background one. Colour 0 is transparent:
+/// we draw it as a dark checkerboard so that the tile borders are visible.
 pub fn render_tiles(
     vram: &[u8],
     pal: &[u8],
@@ -83,7 +83,7 @@ pub fn render_tiles(
     ColorImage::new([w, h], pixels)
 }
 
-/// Nazwy trybów pracy procesora (bity 0–4 CPSR).
+/// Names of the processor's operating modes (bits 0–4 of CPSR).
 fn mode_name(cpsr: u32) -> &'static str {
     match cpsr & 0x1F {
         0x10 => "User",
@@ -308,9 +308,9 @@ mod tests {
     #[test]
     fn four_bit_tiles_use_palette_bank_and_low_nibble_first() {
         let mut vram = vec![0u8; 0x18000];
-        vram[0] = 0x21; // piksel 0 = kolor 1, piksel 1 = kolor 2
+        vram[0] = 0x21; // pixel 0 = colour 1, pixel 1 = colour 2
         let mut pal = vec![0u8; 1024];
-        // bank 3: kolory 49 i 50
+        // bank 3: colours 49 and 50
         pal[49 * 2..49 * 2 + 2].copy_from_slice(&0x001Fu16.to_le_bytes());
         pal[50 * 2..50 * 2 + 2].copy_from_slice(&0x03E0u16.to_le_bytes());
         let img = render_tiles(&vram, &pal, 0, false, 3, false);
@@ -322,7 +322,7 @@ mod tests {
     #[test]
     fn eight_bit_tiles_read_full_palette_and_obj_uses_upper_half() {
         let mut vram = vec![0u8; 0x18000];
-        vram[0x10000] = 5; // blok OBJ 0, pierwszy piksel
+        vram[0x10000] = 5; // OBJ block 0, first pixel
         let mut pal = vec![0u8; 1024];
         pal[(256 + 5) * 2..(256 + 5) * 2 + 2].copy_from_slice(&0x7C00u16.to_le_bytes());
         let img = render_tiles(&vram, &pal, 4, true, 0, true);

@@ -1,4 +1,4 @@
-//! Ustawienia frontendu zapisywane między uruchomieniami (prosty format `klucz=wartość`).
+//! Frontend settings saved between runs (a simple `key=value` format).
 
 use std::path::PathBuf;
 
@@ -7,7 +7,7 @@ use crate::input::PadMap;
 use crate::keymap::Keymap;
 use crate::video::Filter;
 
-/// Maksymalna długość listy ostatnio otwieranych gier.
+/// Maximum length of the list of recently opened games.
 pub const RECENT_MAX: usize = 8;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,30 +15,30 @@ pub struct Config {
     pub recent: Vec<PathBuf>,
     pub color_correction: bool,
     pub frame_blend: bool,
-    /// Skalowanie całkowite (ostre piksele) zamiast dopasowania do okna.
+    /// Integer scaling (sharp pixels) instead of fitting to the window.
     pub integer_scale: bool,
-    /// Filtr liniowy zamiast najbliższego sąsiada.
+    /// Linear filter instead of nearest neighbour.
     pub smooth: bool,
     pub filter: Filter,
     pub volume: f32,
     pub muted: bool,
-    /// Mnożnik prędkości dla turbo (2, 4, 8, 16); 0 = bez limitu.
+    /// Turbo speed multiplier (2, 4, 8, 16); 0 = no limit.
     pub turbo_speed: u32,
     pub show_side_panel: bool,
-    /// Tło poza obrazem gry: rozmyte kolory z obrazu zamiast czerni.
+    /// Background outside the game picture: blurred colours from the picture instead of black.
     pub ambient: bool,
-    /// Powiększenie obrazu w nagraniach (całkowite, 1–6).
+    /// Magnification of the picture in recordings (integer, 1–6).
     pub record_scale: u32,
-    /// Wzmocnienie mikrofonu w nagraniach (0–2, 1 = bez zmian). Mikrofon jest zawsze wyłączony po starcie.
+    /// Microphone gain in recordings (0–2, 1 = unchanged). The microphone is always off after a start.
     pub mic_gain: f32,
-    /// Jasność dla czujnika słońca (Boktai), 0..=10.
+    /// Brightness for the solar sensor (Boktai), 0..=10.
     pub light_level: u8,
     pub bios: Option<PathBuf>,
     pub skip_intro: bool,
-    /// Przypisanie klawiszy (przyciski GBA i skróty).
+    /// Key assignments (GBA buttons and shortcuts).
     pub keymap: Keymap,
     pub pad: PadMap,
-    /// Język interfejsu (domyślnie angielski).
+    /// Interface language (English by default).
     pub language: Lang,
 }
 
@@ -69,7 +69,7 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Katalog ustawień: `%APPDATA%\Kvarz`, `~/.config/kvarz` albo bieżący katalog.
+    /// Settings directory: `%APPDATA%\Kvarz`, `~/.config/kvarz` or the current directory.
     pub fn dir() -> PathBuf {
         if let Some(appdata) = std::env::var_os("APPDATA") {
             return PathBuf::from(appdata).join("Kvarz");
@@ -177,7 +177,7 @@ impl Config {
         out
     }
 
-    /// Wstawia grę na początek listy ostatnich (bez duplikatów).
+    /// Puts a game at the top of the recent list (without duplicates).
     pub fn remember(&mut self, path: &std::path::Path) {
         self.recent.retain(|p| p != path);
         self.recent.insert(0, path.to_path_buf());
@@ -267,13 +267,13 @@ mod tests {
 
     #[test]
     fn garbage_lines_and_bad_numbers_fall_back_to_defaults() {
-        let c = Config::parse("śmieci\nvolume=abc\nturbo_speed=999\n");
+        let c = Config::parse("garbage\nvolume=abc\nturbo_speed=999\n");
         assert_eq!(c.volume, 1.0);
         assert_eq!(c.turbo_speed, 16);
         assert_eq!(
             Config::parse("turbo_speed=0").turbo_speed,
             0,
-            "0 = turbo bez limitu"
+            "0 = turbo without a limit"
         );
         assert_eq!(Config::parse("record_scale=99").record_scale, 6);
         assert_eq!(Config::parse("record_scale=0").record_scale, 1);

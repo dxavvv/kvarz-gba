@@ -1,4 +1,4 @@
-//! Pomiar prędkości emulacji: `bench rom.gba [klatki]` wypisuje klatki na sekundę i koszt kroku CPU.
+//! Measures emulation speed: `bench rom.gba [frames]` prints frames per second and the cost of a CPU step.
 use std::time::Instant;
 
 use gba_core::Gba;
@@ -6,7 +6,8 @@ use gba_core::gba::key;
 
 fn main() {
     let mut a = std::env::args().skip(1);
-    let rom = std::fs::read(a.next().expect("podaj ROM")).expect("odczyt");
+    let rom = std::fs::read(a.next().expect("usage: give the path of a ROM"))
+        .expect("could not read the file");
     let n: u32 = a.next().map(|s| s.parse().unwrap()).unwrap_or(1500);
     let mut g = Gba::new(rom, None, true);
     let mut audio = Vec::new();
@@ -31,12 +32,12 @@ fn main() {
     }
     let s = t.elapsed().as_secs_f64();
     println!(
-        "kroków CPU: {steps} ({:.0} ns/krok, {:.1} kroków/klatkę)",
+        "CPU steps: {steps} ({:.0} ns/step, {:.1} steps/frame)",
         s * 1e9 / steps as f64,
         steps as f64 / n as f64
     );
     println!(
-        "{n} klatek w {s:.2} s = {:.0} fps ({:.1}x czasu rzeczywistego)",
+        "{n} frames in {s:.2} s = {:.0} fps ({:.1}x real time)",
         n as f64 / s,
         n as f64 / s / 59.7275
     );

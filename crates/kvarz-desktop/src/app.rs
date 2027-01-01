@@ -1,4 +1,4 @@
-//! Interfejs graficzny Kvarz (egui): menu, ekran gry, panel boczny, okna diagnostyczne.
+//! Kvarz's graphical interface (egui): menu, game screen, side panel, diagnostic windows.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
@@ -28,9 +28,9 @@ use crate::{patch, png, rom};
 
 const SLOTS: u32 = 9;
 const TOAST_TIME: Duration = Duration::from_millis(2800);
-/// Po tylu sekundach bez ruchu myszy w pełnym ekranie chowamy pasek i kursor.
+/// After this many seconds without mouse movement in full screen we hide the bar and the cursor.
 const HUD_TIME: Duration = Duration::from_millis(2500);
-/// Rozmiar małej tekstury tła ambient (blok 10×10 pikseli gry = 1 piksel tekstury).
+/// Size of the small texture of the ambient background (a block of 10×10 game pixels = 1 texture pixel).
 const AMBIENT_W: usize = WIDTH / 10;
 const AMBIENT_H: usize = HEIGHT / 10;
 const FULL_UV: egui::Rect = egui::Rect {
@@ -38,33 +38,33 @@ const FULL_UV: egui::Rect = egui::Rect {
     max: egui::pos2(1.0, 1.0),
 };
 
-/// Opcje uruchomienia przekazane z wiersza poleceń.
+/// Start options passed on the command line.
 #[derive(Default)]
 pub struct Launch {
     pub rom: Option<PathBuf>,
-    /// `--patch`: łatka tylko dla ROM-u z wiersza poleceń.
+    /// `--patch`: a patch only for the ROM from the command line.
     pub patch: Option<PathBuf>,
-    /// `--resume`: od razu wróć do końca poprzedniej sesji.
+    /// `--resume`: go straight back to the end of the previous session.
     pub resume: bool,
     pub bios: Option<PathBuf>,
     pub skip_intro: Option<bool>,
     pub audio: bool,
     pub cheats: Option<PathBuf>,
     pub script: Vec<Step>,
-    /// Zrzut całego okna po N klatkach interfejsu (do testów wizualnych) i ścieżka wyniku.
+    /// Screenshot of the whole window after N interface frames (for visual tests) and the output path.
     pub ui_shot: Option<(PathBuf, u32)>,
     pub windows: Vec<String>,
-    /// `--link-host` / `--link-join`: od razu zacznij hostować albo dołącz do kabla.
+    /// `--link-host` / `--link-join`: start hosting or join the cable at once.
     pub link_host: Option<u16>,
     pub link_join: Option<String>,
     pub layers: u16,
     pub turbo: Option<u32>,
-    /// Zacznij nagrywać od razu do tego pliku.
+    /// Start recording to this file at once.
     pub record: Option<PathBuf>,
     pub fullscreen: bool,
-    /// Włącz mikrofon od razu (domyślnie zawsze wyłączony).
+    /// Turn the microphone on at once (always off by default).
     pub mic: bool,
-    /// Język z wiersza poleceń (`--lang`) – nadpisuje zapisany w ustawieniach.
+    /// Language from the command line (`--lang`); overrides the one saved in the settings.
     pub lang: Option<Lang>,
 }
 
@@ -101,40 +101,40 @@ pub struct App {
     info: Option<RomInfo>,
     rom_name: String,
     cheat_count: usize,
-    /// Plik z kodami bieżącej gry, jego treść w edytorze i błąd ostatniego zapisu.
+    /// The code file of the current game, its contents in the editor and the error of the last save.
     cheat_path: PathBuf,
     cheat_text: String,
     cheat_error: Option<String>,
     texture: Option<TextureHandle>,
-    /// (mnożnik, filtr liniowy) użyty przy ostatnim zbudowaniu tekstury gry.
+    /// (multiplier, linear filter) used when the game texture was last built.
     tex_key: (usize, bool, Filter),
-    /// Mała tekstura z uśrednionymi kolorami obrazu – tło „ambient”.
+    /// Small texture with averaged colours of the picture: the "ambient" background.
     ambient: Option<TextureHandle>,
-    /// Ostatnio użyte powiększenie obrazu na ekranie (steruje ostrym skalowaniem).
+    /// The last used magnification of the picture on the screen (controls sharp scaling).
     draw_scale: f32,
-    /// Ostatni ruch myszy (pasek sterowania w pełnym ekranie chowa się po chwili).
+    /// The last mouse movement (the control bar in full screen hides after a moment).
     last_move: Instant,
     last_recording: Option<PathBuf>,
     last_seq: u64,
     toasts: Vec<Toast>,
     slot: u32,
     slots: Vec<SlotInfo>,
-    /// Miniatury punktów powrotu na liście ostatnich gier (wg ścieżki nazw zapisów).
+    /// Thumbnails of the resume points in the list of recent games (by path of the save names).
     recent_thumbs: std::collections::HashMap<PathBuf, Option<TextureHandle>>,
     win: Windows,
-    /// Kabel link: ostatni stan z wątku emulacji i pola formularza.
+    /// Link cable: the last state from the emulation thread and the form fields.
     link_state: emu::LinkEvent,
     link_port: String,
     link_addr: String,
     error: Option<String>,
     turbo_latch: bool,
-    /// Tab trzymany – śledzony z surowych zdarzeń, bo egui zjada Tab na nawigację fokusa.
+    /// Tab held; tracked from raw events, because egui consumes Tab for focus navigation.
     tab_held: bool,
-    /// Akcja, której klawisz właśnie przypisujemy (czekamy na naciśnięcie).
+    /// The action whose key is being assigned (waiting for a key press).
     rebinding: Option<Action>,
-    /// Przycisk konsoli, któremu przypisujemy przycisk pada (czekamy na wciśnięcie na padzie).
+    /// The console button to which a gamepad button is being assigned (waiting for a press on the gamepad).
     pad_rebinding: Option<Action>,
-    /// Odczyt pada na czas przypisywania, gdy nie działa żadna gra.
+    /// Gamepad reading during assignment when no game is running.
     learn_pads: Option<input::Pads>,
     ui_frames: u32,
     ui_shot: Option<(PathBuf, u32)>,
@@ -143,7 +143,7 @@ pub struct App {
     debug_view: debug::View,
     fullscreen: bool,
     save_flash: Option<Instant>,
-    /// Historia FPS do wykresu w pasku statusu (próbka co ~250 ms).
+    /// FPS history for the graph in the status bar (a sample every ~250 ms).
     fps_hist: Vec<f32>,
     fps_sampled: Instant,
 }
@@ -256,7 +256,7 @@ impl App {
         app
     }
 
-    /// Zmienia język interfejsu od razu i zapamiętuje wybór.
+    /// Changes the interface language at once and remembers the choice.
     fn set_language(&mut self, lang: Lang) {
         if self.cfg.language != lang {
             self.cfg.language = lang;
@@ -272,9 +272,9 @@ impl App {
         });
     }
 
-    // ---- ładowanie gier -----------------------------------------------------------------
+    // ---- loading games -----------------------------------------------------------------
 
-    /// Wybór pliku BIOS-u: sprawdzamy rozmiar od razu i zapisujemy w ustawieniach.
+    /// Choosing a BIOS file: we check the size at once and save it in the settings.
     fn pick_bios(&mut self) {
         let Some(p) = rfd::FileDialog::new()
             .set_title(t("GBA BIOS file (16 KiB)"))
@@ -295,7 +295,7 @@ impl App {
     }
 
     fn open_rom(&mut self, ctx: &egui::Context, path: &Path) {
-        // Otwarta (upuszczona) sama łatka: gramy w ROM o tej samej nazwie z tą właśnie łatką.
+        // Only a patch was opened (dropped): we play the ROM of the same name with this very patch.
         if patch::is_patch_file(path) {
             match patch::rom_beside(path) {
                 Some(rom) => {
@@ -311,7 +311,7 @@ impl App {
         }
     }
 
-    /// Otwiera grę i wraca do miejsca, w którym skończyła się poprzednia sesja.
+    /// Opens a game and returns to where the previous session ended.
     fn continue_rom(&mut self, ctx: &egui::Context, path: &Path) {
         if self.open_game(ctx, path, None) {
             self.send(Cmd::Resume);
@@ -325,7 +325,7 @@ impl App {
         ));
     }
 
-    /// Zwraca `false`, gdy gry nie dało się uruchomić (poprzednia działa dalej).
+    /// Returns `false` when the game could not be started (the previous one keeps running).
     fn open_game(&mut self, ctx: &egui::Context, path: &Path, patch_file: Option<&Path>) -> bool {
         let game = match patch::load_game(path, patch_file) {
             Ok(g) => g,
@@ -344,7 +344,7 @@ impl App {
             },
             None => None,
         };
-        // Kody: domyślny `<rom>.cht` jest opcjonalny, ale błędny plik zgłaszamy.
+        // Codes: the default `<rom>.cht` is optional, but a faulty file is reported.
         let cheat_file = self
             .cli_cheats
             .clone()
@@ -363,7 +363,7 @@ impl App {
         self.cheat_text = cheat_text;
         self.cheat_error = cheat_error;
         self.cheat_count = cheats.len();
-        // Stara gra musi się zamknąć (i zapisać) przed startem nowej.
+        // The old game must close (and save) before the new one starts.
         self.emu = None;
         self.recent_thumbs.clear();
         let machine = Machine {
@@ -404,7 +404,7 @@ impl App {
         true
     }
 
-    /// Jeśli dla gry z listy jest punkt powrotu: jego miniatura (`Some(None)` – bez obrazka).
+    /// If the listed game has a resume point: its thumbnail (`Some(None)`: without a picture).
     fn resume_point(&mut self, ctx: &egui::Context, rom: &Path) -> Option<Option<TextureHandle>> {
         let base = if patch::find_beside(rom).is_some() {
             patch::patched_name(rom)
@@ -438,7 +438,7 @@ impl App {
         }
     }
 
-    // ---- sloty stanów -------------------------------------------------------------------
+    // ---- state slots -------------------------------------------------------------------
 
     fn refresh_slots(&mut self, ctx: &egui::Context) {
         let Some(emu) = &self.emu else { return };
@@ -460,7 +460,7 @@ impl App {
         slot.thumb = load_thumb(ctx, &format!("slot{n}"), &emu::thumb_path(rom_path, n));
     }
 
-    // ---- sterowanie --------------------------------------------------------------------
+    // ---- controls ----------------------------------------------------------------------
 
     fn send(&self, cmd: Cmd) {
         if let Some(e) = &self.emu {
@@ -476,7 +476,7 @@ impl App {
         }
     }
 
-    /// Sprawdza kody z edytora, zapisuje je obok gry i włącza od razu.
+    /// Checks the codes from the editor, saves them next to the game and enables them at once.
     fn apply_cheat_text(&mut self) {
         let list = match cheats::parse(&self.cheat_text) {
             Ok(list) => list,
@@ -485,7 +485,7 @@ impl App {
                 return;
             }
         };
-        // Pustego pliku nie tworzymy, ale istniejący trzeba wyczyścić.
+        // We do not create an empty file, but an existing one has to be cleared.
         if (!self.cheat_text.trim().is_empty() || self.cheat_path.exists())
             && let Err(e) = std::fs::write(&self.cheat_path, &self.cheat_text)
         {
@@ -536,7 +536,7 @@ impl App {
         });
     }
 
-    /// Gra z czujnikiem w kartridżu: od razu mówimy, czym się go obsługuje.
+    /// A game with a sensor in the cartridge: we say at once how it is operated.
     fn sensor_hint(&mut self, info: &RomInfo) {
         let km = self.cfg.keymap.clone();
         if info.hardware.gyro || info.hardware.tilt {
@@ -618,8 +618,8 @@ impl App {
         }
     }
 
-    /// Jednorazowe działanie skrótu (z klawiatury albo z pada). Skróty „trzymane” (turbo,
-    /// przewijanie) i czujniki obsługuje odczyt stanu w [`App::keyboard`].
+    /// One-off action of a shortcut (from the keyboard or the gamepad). "Held" shortcuts (turbo,
+    /// rewind) and the sensors are handled by reading the state in [`App::keyboard`].
     fn run_shortcut(&mut self, ctx: &egui::Context, action: Action) {
         match action {
             Action::Pause => self.toggle_pause(),
@@ -650,7 +650,7 @@ impl App {
         }
     }
 
-    /// Przycisk pada naciśnięty: trafia do przypisywania, a poza nim uruchamia skrót.
+    /// A gamepad button was pressed: it goes to the assignment, or otherwise runs a shortcut.
     fn pad_pressed(&mut self, ctx: &egui::Context, b: input::PadButton) {
         let Some(action) = self.pad_rebinding else {
             if let Some(action) = self.cfg.pad.hotkey_for(b) {
@@ -675,8 +675,8 @@ impl App {
     fn keyboard(&mut self, ctx: &egui::Context) {
         release_focus_from_buttons(ctx);
         if ctx.egui_wants_keyboard_input() {
-            // Piszemy w polu tekstowym: konsola nie może widzieć klawiszy, także tych już
-            // trzymanych – inaczej turbo albo przewijanie zostałyby włączone.
+            // Typing in a text field: the console must not see the keys, including those already
+            // held, otherwise turbo or rewind would stay on.
             self.tab_held = false;
             if let Some(e) = &self.emu {
                 e.shared.keys.store(0, Relaxed);
@@ -692,7 +692,7 @@ impl App {
             }
             return;
         }
-        // Stan Tab liczymy sami ze zdarzeń surowych (egui nie pokazuje go jako wciśniętego).
+        // We track Tab ourselves from raw events (egui does not show it as pressed).
         let turbo_key = self.cfg.keymap.get(Action::TurboHold);
         let mut tab = self.tab_held;
         ctx.input(|i| {
@@ -708,8 +708,8 @@ impl App {
             }
         });
         self.tab_held = tab;
-        // Okno Controls trzyma własny odczyt pada: pokazuje nazwy podłączonych kontrolerów
-        // i – gdy nie działa gra – łapie przycisk przy przypisywaniu (z grą robi to wątek emulacji).
+        // The Controls window keeps its own gamepad reading: it shows the names of connected controllers
+        // and, when no game is running, catches the button being assigned (with a game the emulation thread does it).
         let polled = if self.win.help {
             self.learn_pads.get_or_insert_with(input::Pads::new).poll()
         } else {
@@ -729,7 +729,7 @@ impl App {
                 }
                 self.pad_rebinding = None;
             } else {
-                // Naciśnięcie przyjdzie jako zdarzenie (z grą z wątku emulacji, bez niej niżej).
+                // The press will come as an event (with a game from the emulation thread, without one below).
                 ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
@@ -738,8 +738,8 @@ impl App {
                 self.pad_pressed(ctx, b);
             }
         }
-        // Podczas przypisywania klawisza (Ustawienia → Controls) gra i skróty są wyciszone:
-        // pierwszy wciśnięty klawisz trafia do przypisania, Esc anuluje.
+        // While a key is being assigned (Settings → Controls) the game and shortcuts are muted:
+        // the first key pressed is assigned, Esc cancels.
         if let Some(action) = self.rebinding {
             let pressed = ctx.input(|i| {
                 i.events.iter().find_map(|e| match e {
@@ -792,7 +792,7 @@ impl App {
             Key::Num9,
         ];
         let (mask, pressed, fixed, turbo_held, rewind_held, ctrl, tilt) = ctx.input(|i| {
-            // Dwa przeciwne klawisze naraz się znoszą.
+            // Two opposite keys at once cancel out.
             let axis = |minus, plus| {
                 let held = |a| i16::from(i.key_down(km.get(a)));
                 (held(plus) - held(minus)) * KEY_TILT
@@ -906,12 +906,12 @@ impl App {
         }
     }
 
-    // ---- rysowanie ---------------------------------------------------------------------
+    // ---- drawing -----------------------------------------------------------------------
 
-    /// Mnożnik tekstury i filtr dla bieżącej skali: domyślnie „ostre piksele” – obraz najpierw
-    /// powiększamy całkowitą wielokrotnością (najbliższy sąsiad), a resztę do rozmiaru okna
-    /// dociągamy filtrem liniowym. Dzięki temu piksele nie są nierówne ani rozmyte przy skali
-    /// ułamkowej (np. pełny ekran 1080p = 6,75×).
+    /// Texture multiplier and filter for the current scale: by default "sharp pixels", where the picture is first
+    /// enlarged by an integer factor (nearest neighbour) and the rest up to the window size
+    /// is done by the linear filter. This keeps pixels neither uneven nor blurred at a fractional
+    /// scale (e.g. full screen 1080p = 6.75×).
     fn scaling(&self) -> (usize, bool, Filter) {
         let s = self.draw_scale;
         if self.cfg.smooth {
@@ -919,8 +919,8 @@ impl App {
         }
         let f = self.cfg.filter;
         if f != Filter::Off {
-            // Filtr rysuje linie/siatkę w teksturze, więc potrzebuje własnego mnożnika;
-            // resztę do rozmiaru okna dociąga filtr liniowy (jak przy zwykłym ostrym skalowaniu).
+            // The filter draws lines/a grid in the texture, so it needs its own multiplier;
+            // the rest up to the window size is done by the linear filter (as with ordinary sharp scaling).
             let k = f.factor(s);
             return (k, (s - k as f32).abs() > 0.01, f);
         }
@@ -928,7 +928,7 @@ impl App {
             return (1, false, Filter::Off);
         }
         if s > 0.0 && s < 1.0 {
-            return (1, true, Filter::Off); // pomniejszanie: filtr liniowy wygląda lepiej niż „schodki”
+            return (1, true, Filter::Off); // shrinking: the linear filter looks better than jagged edges
         }
         let (k, linear) = sharp_factor(s);
         (k, linear, Filter::Off)
@@ -1323,7 +1323,7 @@ impl App {
     }
 
     fn resize_window(&mut self, ctx: &egui::Context, n: u32) {
-        // Okno = obraz + menu i pasek stanu (~70 px) + ewentualny panel boczny.
+        // Window = picture + menu and status bar (~70 px) + side panel, if any.
         let side = if self.cfg.show_side_panel && self.emu.is_some() {
             290.0
         } else {
@@ -1353,7 +1353,7 @@ impl App {
             });
             return;
         };
-        // Próbkowanie FPS do wykresu.
+        // FPS sampling for the graph.
         if self.fps_sampled.elapsed() >= Duration::from_millis(250) {
             self.fps_sampled = Instant::now();
             self.fps_hist.push(shared.fps10.load(Relaxed) as f32 / 10.0);
@@ -1498,7 +1498,7 @@ impl App {
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         let km = self.cfg.keymap.clone();
         let ctx = ui.ctx().clone();
-        // Cienka linia oddziela panel od obrazu gry.
+        // A thin line separates the panel from the game picture.
         let edge = ui.max_rect().left() - 20.0;
         ui.painter().vline(
             edge,
@@ -1733,7 +1733,7 @@ impl App {
 
     fn slots_ui(&mut self, ui: &mut egui::Ui) {
         let km = self.cfg.keymap.clone();
-        // Trzy kolumny wypełniają całą szerokość karty.
+        // Three columns fill the whole width of the card.
         let cell_w = ((ui.available_width() - 16.0) / 3.0).floor();
         let thumb = Vec2::new(cell_w, cell_w * emu::THUMB_H as f32 / emu::THUMB_W as f32);
         let mut load_now = None;
@@ -1826,7 +1826,7 @@ impl App {
             });
             return;
         };
-        // Wypełnienie poza obrazem: rozmyte kolory z samej gry (mała tekstura rozciągnięta filtrem liniowym).
+        // Fill outside the picture: blurred colours from the game itself (a small texture stretched with a linear filter).
         if self.cfg.ambient
             && let Some(a) = &self.ambient
         {
@@ -1857,7 +1857,7 @@ impl App {
             })
             .unwrap_or((false, false, 1, false, 0));
         let painter = ui.painter();
-        // Miękki cień oddziela obraz od tła.
+        // A soft shadow separates the picture from the background.
         for i in (1..=4u8).rev() {
             painter.rect_filled(
                 img.expand(i as f32 * 5.0),
@@ -1883,7 +1883,7 @@ impl App {
                 Color32::from_white_alpha(220),
             );
         }
-        // Znaczek prędkości w rogu, gdy działa turbo.
+        // Speed badge in the corner while turbo is on.
         if speed != 1 {
             let label = if speed == 0 {
                 "MAX".to_owned()
@@ -1945,7 +1945,7 @@ impl App {
                 VIOLET,
             );
         }
-        // Dwuklik na obrazie przełącza pełny ekran.
+        // A double click on the picture toggles full screen.
         if ui
             .interact(img, egui::Id::NULL.with("screen"), egui::Sense::click())
             .double_clicked()
@@ -1955,7 +1955,7 @@ impl App {
         }
     }
 
-    /// Pływający pasek sterowania w pełnym ekranie – widoczny tylko po ruchu myszy.
+    /// Floating control bar in full screen, visible only after the mouse moves.
     fn fullscreen_hud(&mut self, ctx: &egui::Context) {
         let km = self.cfg.keymap.clone();
         if self.last_move.elapsed() >= HUD_TIME {
@@ -2145,7 +2145,7 @@ impl App {
 
     fn welcome(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        // Wybór języka w rogu ekranu startowego – widoczny od pierwszego uruchomienia.
+        // Language choice in the corner of the start screen, visible from the first run.
         egui::Area::new(egui::Id::NULL.with("welcome_language"))
             .anchor(Align2::RIGHT_TOP, [-16.0, 12.0])
             .show(&ctx, |ui| {
@@ -2155,7 +2155,7 @@ impl App {
             });
         let mut open: Option<PathBuf> = None;
         let mut resume: Option<PathBuf> = None;
-        // Tło: delikatny gradient i poświata za logo.
+        // Background: a gentle gradient and a glow behind the logo.
         let full = ui.max_rect();
         widgets::gradient_rect(
             ui.painter(),
@@ -2206,7 +2206,7 @@ impl App {
                         self.pick_rom(&ctx);
                     }
                     ui.add_space(14.0);
-                    // Strefa upuszczania z przerywaną ramką.
+                    // Drop zone with a dashed border.
                     let (zone, _) =
                         ui.allocate_exact_size(Vec2::new(480.0, 54.0), egui::Sense::hover());
                     let dash = egui::Stroke::new(1.2, theme::ACCENT_DIM);
@@ -2282,7 +2282,7 @@ impl App {
                                 ),
                                 egui::StrokeKind::Inside,
                             );
-                            // Lewa kratka 60×40: ekran z końca ostatniej sesji albo inicjały.
+                            // Left 60×40 box: the screen from the end of the last session, or initials.
                             let badge = egui::Rect::from_min_size(
                                 rect.left_top() + egui::vec2(10.0, 10.0),
                                 egui::vec2(60.0, 40.0),
@@ -2325,7 +2325,7 @@ impl App {
                                     rect.right_center() - egui::vec2(66.0, 0.0),
                                     egui::vec2(108.0, 32.0),
                                 );
-                                // Dodany po wierszu, więc to on dostaje kliknięcie w swoim polu.
+                                // Added after the row, so it is the one that gets clicks in its area.
                                 let cont = ui.interact(
                                     button,
                                     resp.id.with("continue"),
@@ -2367,7 +2367,7 @@ impl App {
                     }
                     ui.add_space(28.0);
                     ui.horizontal_wrapped(|ui| {
-                        // Podpowiedzi klawiszy w „chipach”, wyśrodkowane przez stały odstęp.
+                        // Key hints in "chips", centred with a fixed gap.
                         let km = &self.cfg.keymap;
                         let hints = [
                             (
@@ -2408,7 +2408,7 @@ impl App {
         if self.toasts.is_empty() {
             return;
         }
-        // W pełnym ekranie pływający pasek zajmuje dół, więc komunikaty idą wyżej.
+        // In full screen the floating bar takes the bottom, so messages go higher.
         let lift = if self.fullscreen { -110.0 } else { -44.0 };
         egui::Area::new(egui::Id::unique("toasts"))
             .anchor(Align2::CENTER_BOTTOM, [0.0, lift])
@@ -2446,7 +2446,7 @@ impl App {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
-        // Wysokie okna (ustawienia, pomoc) przewijają się, zamiast wychodzić poza ekran.
+        // Tall windows (settings, help) scroll instead of going off the screen.
         let win_max = (ctx.content_rect().height() - 120.0).max(260.0);
         let mut settings = self.win.settings;
         egui::Window::new(t("Settings"))
@@ -2585,7 +2585,7 @@ impl App {
         }
     }
 
-    /// Okno „Controls”: lista klawiszy z możliwością zmiany (klik → naciśnij nowy klawisz).
+    /// The "Controls" window: a list of keys that can be changed (click → press a new key).
     fn controls_ui(&mut self, ui: &mut egui::Ui) {
         ui.set_min_width(380.0);
         ui.label(
@@ -2612,7 +2612,7 @@ impl App {
                 .spacing([18.0, 6.0])
                 .show(ui, |ui| {
                     if group == 0 {
-                        // Nagłówki kolumn: klawiatura, pad (trzecia kolumna to opis przycisku).
+                        // Column headers: keyboard, gamepad (the third column describes the button).
                         for head in [t("KEYBOARD"), t("GAMEPAD")] {
                             ui.label(RichText::new(head).small().color(MUTED));
                         }
@@ -2714,7 +2714,7 @@ impl App {
         );
     }
 
-    /// Okno „Link cable”: host/gość i stan połączenia.
+    /// The "Link cable" window: host/guest and the connection state.
     fn link_ui(&mut self, ui: &mut egui::Ui) {
         ui.set_max_width(420.0);
         ui.label(
@@ -3064,7 +3064,7 @@ impl eframe::App for App {
         if ctx.input(|i| i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed()) {
             self.last_move = Instant::now();
         }
-        // W pełnym ekranie zostaje tylko obraz (i pływający pasek po ruchu myszy).
+        // In full screen only the picture remains (and the floating bar after mouse movement).
         if !self.fullscreen {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
             egui::Panel::bottom("status")
@@ -3103,7 +3103,7 @@ impl eframe::App for App {
         self.drop_overlay(&ctx);
         self.ui_screenshot(&ctx);
 
-        // Tytuł okna: nazwa gry i FPS.
+        // Window title: game name and FPS.
         let title = match &self.emu {
             Some(e) => format!(
                 "Kvarz – {} · {:.0} FPS",
@@ -3117,7 +3117,7 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.cfg.save();
-        self.emu = None; // zamyka wątek i zapisuje pamięć gry
+        self.emu = None; // closes the thread and saves the game's memory
     }
 }
 
@@ -3128,9 +3128,9 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.add_space(14.0);
 }
 
-/// Współczynnik tekstury dla ostrego skalowania przy skali ekranowej `s` (nie-pomniejszanie):
-/// skala całkowita → bez powiększania (czysty najbliższy sąsiad), ułamkowa → najbliższa większa
-/// całkowita (do 5×), a resztę dociąga filtr liniowy.
+/// Texture factor for sharp scaling at screen scale `s` (not shrinking):
+/// integer scale → no enlargement (pure nearest neighbour), fractional → the nearest larger
+/// integer (up to 5×), and the linear filter does the rest.
 fn sharp_factor(s: f32) -> (usize, bool) {
     if s <= 1.0 || (s - s.round()).abs() < 0.01 {
         (1, false)
@@ -3139,7 +3139,7 @@ fn sharp_factor(s: f32) -> (usize, bool) {
     }
 }
 
-/// Powiększa obraz RGBA `w`×`h` całkowitą wielokrotnością `k` (najbliższy sąsiad).
+/// Enlarges a `w`×`h` RGBA picture by the integer factor `k` (nearest neighbour).
 fn upscale_rgba(rgba: &[u8], w: usize, h: usize, k: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * h * k * k * 4);
     let mut row = Vec::with_capacity(w * k * 4);
@@ -3157,7 +3157,7 @@ fn upscale_rgba(rgba: &[u8], w: usize, h: usize, k: usize) -> Vec<u8> {
     out
 }
 
-/// Uśrednia klatkę (0x00RRGGBB) do siatki [`AMBIENT_W`]×[`AMBIENT_H`] i zwraca ją jako RGBA.
+/// Averages a frame (0x00RRGGBB) to an [`AMBIENT_W`]×[`AMBIENT_H`] grid and returns it as RGBA.
 fn ambient_cells(frame: &[u32]) -> Vec<u8> {
     let mut sum = vec![[0u32; 3]; AMBIENT_W * AMBIENT_H];
     for (i, &p) in frame.iter().enumerate().take(WIDTH * HEIGHT) {
@@ -3178,7 +3178,7 @@ fn ambient_cells(frame: &[u32]) -> Vec<u8> {
         .collect()
 }
 
-/// Pigułka z krótkim napisem w kolorze stanu.
+/// A pill with a short label in the colour of the state.
 fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(Color32::from_rgba_unmultiplied(
@@ -3198,7 +3198,7 @@ fn pill(ui: &mut egui::Ui, text: &str, color: Color32) {
         });
 }
 
-/// Otwiera folder w menedżerze plików systemu.
+/// Opens a folder in the system's file manager.
 fn open_folder(dir: &Path) {
     let cmd = if cfg!(target_os = "windows") {
         "explorer"
@@ -3210,7 +3210,7 @@ fn open_folder(dir: &Path) {
     let _ = std::process::Command::new(cmd).arg(dir).spawn();
 }
 
-/// Katalog na nagrania: Wideo użytkownika (`Videos/Kvarz`).
+/// Directory for recordings: the user's Videos (`Videos/Kvarz`).
 fn video_dir() -> PathBuf {
     for var in ["USERPROFILE", "HOME"] {
         if let Some(h) = std::env::var_os(var) {
@@ -3220,7 +3220,7 @@ fn video_dir() -> PathBuf {
     PathBuf::from("recordings")
 }
 
-/// Katalog na zrzuty ekranu: Obrazy użytkownika, a w razie braku bieżący katalog.
+/// Directory for screenshots: the user's Pictures, or the current directory if there is none.
 fn screenshot_dir() -> PathBuf {
     for var in ["USERPROFILE", "HOME"] {
         if let Some(h) = std::env::var_os(var) {
@@ -3233,7 +3233,7 @@ fn screenshot_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-/// Tekst i kolor linii stanu kabla.
+/// Text and colour of the cable status line.
 fn link_status_text(state: &emu::LinkEvent) -> (String, Color32) {
     use emu::LinkEvent::*;
     match state {
@@ -3246,7 +3246,7 @@ fn link_status_text(state: &emu::LinkEvent) -> (String, Color32) {
     }
 }
 
-/// Nazwa filtra obrazu w interfejsie.
+/// Name of a picture filter in the interface.
 fn filter_label(f: Filter) -> &'static str {
     match f {
         Filter::Off => t("None (sharp pixels)"),
@@ -3256,7 +3256,7 @@ fn filter_label(f: Filter) -> &'static str {
     }
 }
 
-/// Linia stanu pada w oknie Controls: nazwy wykrytych kontrolerów albo podpowiedź, że nic nie widać.
+/// Gamepad status line in the Controls window: names of detected controllers, or a hint that none is visible.
 fn pad_status(names: &[String]) -> String {
     if names.is_empty() {
         t("No gamepad detected – connect one and it shows up here").to_owned()
@@ -3275,8 +3275,8 @@ fn format_age(when: SystemTime) -> String {
     }
 }
 
-/// Skraca długą ścieżkę od lewej: `…końcówka`.
-/// Skraca tekst od końca (zachowuje początek), np. tytuł gry.
+/// Shortens a long path from the left: `…ending`.
+/// Shortens text from the end (keeps the beginning), e.g. a game title.
 fn ellipsize(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_owned();
@@ -3285,7 +3285,7 @@ fn ellipsize(s: &str, max: usize) -> String {
     format!("{}…", head.trim_end())
 }
 
-/// Rozwijana lista języków (każdy podpisany własną nazwą). Zwraca nowy wybór, jeśli się zmienił.
+/// Drop-down list of languages (each labelled with its own name). Returns the new choice if it changed.
 fn language_combo(ui: &mut egui::Ui, id: &str, current: Lang) -> Option<Lang> {
     let mut chosen = None;
     egui::ComboBox::from_id_salt(id)
@@ -3312,12 +3312,12 @@ fn clip(s: &str, max: usize) -> String {
     }
 }
 
-/// Wychylenie czujnika od klawisza (z 1000): wyraźne, ale nie maksymalne.
+/// Sensor deflection from a key (out of 1000): clear, but not maximal.
 const KEY_TILT: i16 = 700;
 
-/// Żaden przycisk nie może przechwycić klawiatury: po kliknięciu egui daje mu fokus, a wtedy
-/// Spacja „klika" go ponownie, a Tab przeskakuje po kontrolkach zamiast włączać turbo. Pola
-/// tekstowe fokus zachowują, inaczej nie dałoby się w nich pisać.
+/// No button may capture the keyboard: after a click egui gives it focus, and then
+/// Space "clicks" it again and Tab jumps between controls instead of turning turbo on. Text
+/// fields keep the focus, otherwise one could not type in them.
 fn release_focus_from_buttons(ctx: &egui::Context) {
     if let Some(id) = ctx.memory(|m| m.focused())
         && egui::TextEdit::load_state(ctx, id).is_none()
@@ -3326,7 +3326,7 @@ fn release_focus_from_buttons(ctx: &egui::Context) {
     }
 }
 
-/// Miniatura 120×80 (surowe RGB) zapisana obok stanu.
+/// Thumbnail 120×80 (raw RGB) saved next to the state.
 fn load_thumb(ctx: &egui::Context, name: &str, path: &Path) -> Option<TextureHandle> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() != emu::THUMB_W * emu::THUMB_H * 3 {
@@ -3404,7 +3404,10 @@ mod tests {
             }
         });
         frame(Vec::new(), true, &mut text);
-        assert!(ctx.memory(|m| m.focused()).is_some(), "przycisk ma fokus");
+        assert!(
+            ctx.memory(|m| m.focused()).is_some(),
+            "the button has focus"
+        );
         release_focus_from_buttons(&ctx);
         assert!(ctx.memory(|m| m.focused()).is_none());
     }
@@ -3415,12 +3418,12 @@ mod tests {
         assert_eq!(
             sharp_factor(4.0),
             (1, false),
-            "skala całkowita: czysty najbliższy sąsiad"
+            "integer scale: pure nearest neighbour"
         );
         assert_eq!(
             sharp_factor(6.75),
             (5, true),
-            "1080p: powiększ 5×, resztę dociągnij liniowo (limit 5)"
+            "1080p: enlarge 5×, the rest linearly (limit 5)"
         );
         assert_eq!(sharp_factor(2.4), (3, true));
     }
@@ -3431,7 +3434,7 @@ mod tests {
         let big = upscale_rgba(&rgba, 2, 1, 2);
         assert_eq!(big.len(), 4 * 2 * 4);
         assert_eq!(&big[..8], &[1, 2, 3, 255, 1, 2, 3, 255]);
-        assert_eq!(&big[16..24], &big[..8], "drugi wiersz powtarza pierwszy");
+        assert_eq!(&big[16..24], &big[..8], "the second row repeats the first");
     }
 
     #[test]
@@ -3439,13 +3442,17 @@ mod tests {
         let mut frame = vec![0u32; WIDTH * HEIGHT];
         for y in 0..10 {
             for x in 0..10 {
-                frame[y * WIDTH + x] = 0x00C8_6432; // lewy górny blok
+                frame[y * WIDTH + x] = 0x00C8_6432; // top left block
             }
         }
         let cells = ambient_cells(&frame);
         assert_eq!(cells.len(), AMBIENT_W * AMBIENT_H * 4);
         assert_eq!(&cells[..4], &[0xC8, 0x64, 0x32, 255]);
-        assert_eq!(&cells[4..8], &[0, 0, 0, 255], "sąsiedni blok jest czarny");
+        assert_eq!(
+            &cells[4..8],
+            &[0, 0, 0, 255],
+            "the neighbouring block is black"
+        );
     }
 
     #[test]

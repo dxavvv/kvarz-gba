@@ -1,9 +1,9 @@
-//! Zepsute albo wrogie dane wejściowe (ROM, plik save'a, save state od kogoś z internetu) mogą
-//! dać bzdury na ekranie, ale nie mogą wywrócić emulatora.
+//! Broken or hostile input (a ROM, a save file, a save state from somebody on the internet) may
+//! give nonsense on the screen, but must not crash the emulator.
 
 use gba_core::Gba;
 
-/// Powtarzalny generator liczb pseudolosowych (xorshift).
+/// Repeatable pseudo-random number generator (xorshift).
 struct Random(u32);
 
 impl Random {
@@ -23,7 +23,7 @@ impl Random {
     }
 }
 
-/// ROM z pętlą `b .`, znacznikiem pamięci zapisu i kodem gry (dla zegara i czujników).
+/// A ROM with a `b .` loop, a save memory marker and a game code (for the clock and the sensors).
 fn rom(code: &[u8; 4], marker: &[u8]) -> Vec<u8> {
     let mut rom = vec![0u8; 0x1000];
     rom[..4].copy_from_slice(&0xEAFF_FFFEu32.to_le_bytes());
@@ -46,7 +46,7 @@ fn random_code_runs_without_panicking() {
     let mut random = Random(0x1234_5678);
     for round in 0..40 {
         let mut bytes = random.bytes(0x8000);
-        // Początek w trybie ARM albo od razu skok do Thumb, żeby przećwiczyć oba dekodery.
+        // Starts in ARM mode or jumps to Thumb at once, to exercise both decoders.
         if round % 2 == 1 {
             bytes[..4].copy_from_slice(&0xE28F_0001u32.to_le_bytes()); // add r0, pc, #1
             bytes[4..8].copy_from_slice(&0xE12F_FF10u32.to_le_bytes()); // bx r0
@@ -58,7 +58,7 @@ fn random_code_runs_without_panicking() {
     }
 }
 
-/// Kod, który bez przerwy zapisuje losowe wartości do losowych rejestrów I/O.
+/// Code that keeps writing random values to random I/O registers.
 #[test]
 fn random_io_writes_run_without_panicking() {
     let mut random = Random(0x0BAD_CAFE);
@@ -68,14 +68,14 @@ fn random_io_writes_run_without_panicking() {
             let register = random.below(0x210) as u32 & !1;
             let value = random.next();
             words.extend([
-                0xE59F_0008, // ldr r0, [pc, #8]   (adres)
-                0xE59F_1008, // ldr r1, [pc, #8]   (wartość)
+                0xE59F_0008, // ldr r0, [pc, #8]   (address)
+                0xE59F_1008, // ldr r1, [pc, #8]   (value)
                 if random.below(2) == 0 {
                     0xE1C0_10B0 // strh r1, [r0]
                 } else {
                     0xE580_1000 // str r1, [r0]
                 },
-                0xEA00_0001, // b za stałymi
+                0xEA00_0001, // b past the constants
                 0x0400_0000 | register,
                 value,
             ]);
@@ -89,15 +89,15 @@ fn random_io_writes_run_without_panicking() {
     }
 }
 
-/// Transfery na H-blank dłuższe niż sama linia: kiedyś przepełniały stos. Emulator ma dalej
-/// oddawać klatki, a przy jednym takim kanale gra ma czas między transferami.
+/// H-blank transfers longer than the line itself: they once overflowed the stack. The emulator must go on
+/// delivering frames, and with a single such channel the game has time between the transfers.
 #[test]
 fn endless_hblank_dma_still_lets_the_game_run() {
-    // (kanały DMA): jeden długi i dwa, które wyzwalają się nawzajem.
+    // (DMA channels): one long one, and two that trigger each other.
     for channels in [&[3u32][..], &[0, 3]] {
         let mut words: Vec<u32> = Vec::new();
         let mut store = |address: u32, value: u32| {
-            // ldr r0, [pc, #8]; ldr r1, [pc, #8]; str r1, [r0]; b za stałymi
+            // ldr r0, [pc, #8]; ldr r1, [pc, #8]; str r1, [r0]; b past the constants
             words.extend([
                 0xE59F_0008,
                 0xE59F_1008,
@@ -111,10 +111,10 @@ fn endless_hblank_dma_still_lets_the_game_run() {
             let base = 0x0400_00B0 + ch * 12;
             store(base, 0x0200_0000);
             store(base + 4, 0x0201_0000);
-            // Włączony, H-blank, powtarzany, źródło i cel w miejscu, maksymalna liczba słów.
+            // Enabled, H-blank, repeated, source and destination fixed, maximum number of words.
             store(base + 8, 0xA740_0000);
         }
-        // mov r2, #0x03000000; petla: add r3, r3, #1; str r3, [r2]; b petla
+        // mov r2, #0x03000000; loop: add r3, r3, #1; str r3, [r2]; b loop
         words.extend([0xE3A0_2403, 0xE283_3001, 0xE582_3000, 0xEAFF_FFFC]);
         let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         let mut gba = Gba::new(bytes, None, true);
@@ -125,9 +125,9 @@ fn endless_hblank_dma_still_lets_the_game_run() {
         for _ in 0..5 {
             gba.run_frame();
         }
-        // Dwa kanały naraz mogą zagłodzić CPU tak jak na sprzęcie; ważne, że klatki płyną.
+        // Two channels at once may starve the CPU as on hardware; what matters is that frames keep coming.
         if channels.len() == 1 {
-            assert!(gba.peek32(0x0300_0000) > early, "CPU stoi");
+            assert!(gba.peek32(0x0300_0000) > early, "the CPU is stuck");
         }
     }
 }
@@ -142,7 +142,7 @@ fn damaged_snapshots_never_panic() {
         for round in 0..150 {
             let mut bad = good.clone();
             for _ in 0..random.below(40) + 1 {
-                // Większość stanu to RAM; ciekawe pola są na początku i na końcu.
+                // Most of the state is RAM; the interesting fields are at the beginning and the end.
                 let at = match random.below(3) {
                     0 => random.below(400),
                     1 => bad.len() - 1 - random.below(12_000.min(bad.len())),
@@ -162,7 +162,7 @@ fn damaged_snapshots_never_panic() {
                 gba.run_frame();
                 let _ = gba.save_state();
             }
-            assert!(gba.restore(&good), "dobry stan musi się dać wczytać");
+            assert!(gba.restore(&good), "a good state must be loadable");
         }
     }
 }

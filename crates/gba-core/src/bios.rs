@@ -1,10 +1,10 @@
-//! Zastępczy BIOS: funkcje SWI zaimplementowane w Rust (HLE) oraz minimalny
-//! obraz BIOS-u z wektorem IRQ.
+//! Replacement BIOS: SWI functions implemented in Rust (HLE) and a minimal
+//! BIOS image with the IRQ vector.
 //!
-//! Oryginalny BIOS jest chroniony prawem autorskim i nie jest dołączony.
-//! Gry go potrzebują tylko do (a) wywołań `SWI` oraz (b) dispatchera przerwań
-//! pod adresem 0x18, który skacze przez `[0x03007FFC]`. Jedno i drugie
-//! emulujemy; użytkownik może też podać własny plik BIOS-u (wtedy HLE jest wyłączone).
+//! The original BIOS is protected by copyright and is not included.
+//! Games need it only for (a) `SWI` calls and (b) the interrupt dispatcher
+//! at address 0x18, which jumps through `[0x03007FFC]`. We emulate both;
+//! the user can also supply their own BIOS file (HLE is then turned off).
 
 use crate::bus::Bus;
 use crate::cpu::Cpu;
@@ -12,10 +12,10 @@ use crate::cpu::Cpu;
 const IO: u32 = 0x0400_0000;
 const REG_IME: u32 = IO + 0x208;
 const REG_HALTCNT: u32 = IO + 0x301;
-/// Flagi przerwań „sprawdzone" przez IntrWait; handler gry ORuje tu bity.
+/// Interrupt flags "checked" by IntrWait; the game's handler ORs bits in here.
 const BIOS_IF_FLAGS: u32 = 0x0300_7FF8;
 
-/// Obraz BIOS-u (16 KiB) z wektorami i dispatcherem IRQ identycznym jak w oryginale.
+/// BIOS image (16 KiB) with the vectors and an IRQ dispatcher identical to the original.
 pub fn stub_bios() -> Vec<u8> {
     let mut bios = vec![0u8; 0x4000];
     let mut put = |addr: usize, words: &[u32]| {
@@ -24,7 +24,7 @@ pub fn stub_bios() -> Vec<u8> {
         }
     };
     put(0x04, &[0xE1B0_F00E]); // undefined: movs pc, lr
-    put(0x08, &[0xE1B0_F00E]); // SWI:       movs pc, lr (używane tylko bez HLE)
+    put(0x08, &[0xE1B0_F00E]); // SWI:       movs pc, lr (used only without HLE)
     put(0x18, &[0xEA00_0042]); // IRQ: b 0x128
     put(
         0x128,
@@ -32,11 +32,11 @@ pub fn stub_bios() -> Vec<u8> {
             0xE92D_500F, // stmfd sp!, {r0-r3, r12, lr}
             0xE3A0_0301, // mov   r0, #0x04000000
             0xE28F_E000, // add   lr, pc, #0
-            0xE510_F004, // ldr   pc, [r0, #-4]     ; [0x03FFFFFC] = handler gry
+            0xE510_F004, // ldr   pc, [r0, #-4]     ; [0x03FFFFFC] = the game's handler
             0xE8BD_500F, // ldmfd sp!, {r0-r3, r12, lr}
             0xE25E_F004, // subs  pc, lr, #4
-            // Początek handlera SWI z oryginału: po powrocie z IRQ pipeline pobrał już
-            // opcod spod 0x144, a gry (jsmolka bios, test 4) potrafią go odczytać.
+            // Beginning of the original SWI handler: on return from an IRQ the pipeline has already fetched
+            // the opcode at 0x144, and games (jsmolka bios, test 4) can read it.
             0xE92D_5800, // stmfd sp!, {r11, r12, lr}
             0xE55E_C002, // ldrb  r12, [lr, #-2]
         ],
@@ -44,36 +44,36 @@ pub fn stub_bios() -> Vec<u8> {
     bios
 }
 
-/// Punkt wejścia HLE: wywoływany przez CPU zamiast wyjątku SWI.
-/// Przybliżony koszt (cykle) wejścia do prawdziwego BIOS-u przez SWI i wyjścia z niego: skok do
-/// wektora, dispatcher, tablica funkcji, prolog – oraz epilog i powrót. Wartości dobrane tak,
-/// by `CpuSet` do HALTCNT miał te same czasy co na sprzęcie (nba hw-test: haltcnt, z ROM-u i z IWRAM).
-/// Do wejścia dochodzi jeszcze odczyt numeru funkcji z kodu wywołującego, którego czas zależy
-/// od tego, gdzie ten kod leży (przy wywołaniu z ROM-u to zwykle 5 cykli).
+/// HLE entry point: called by the CPU instead of the SWI exception.
+/// Approximate cost (cycles) of entering the real BIOS through SWI and leaving it: the jump to the
+/// vector, the dispatcher, the function table, the prologue, then the epilogue and the return. The values
+/// were chosen so that `CpuSet` to HALTCNT has the same timing as on hardware (nba hw-test: haltcnt, from
+/// ROM and from IWRAM). Entry also includes reading the function number from the calling code, whose time
+/// depends on where that code lies (usually 5 cycles for a call from ROM).
 const SWI_ENTRY_CYCLES: u32 = 58;
 const SWI_EXIT_CYCLES: u32 = 46;
-/// `Halt`/`Stop` to jeden zapis i `bx lr`, więc powrót po przebudzeniu jest krótszy niż po
-/// funkcjach z pętlami (mGBA suite: SIO timing).
+/// `Halt`/`Stop` is a single write and `bx lr`, so the return after waking up is shorter than after
+/// functions with loops (mGBA suite: SIO timing).
 const HALT_EXIT_CYCLES: u32 = 27;
-/// Powrót z `IntrWait`, skalibrowany tym, jak szybko gra rusza dalej po przebudzeniu
-/// (mGBA suite: timery z preskalerem startują wtedy w tej samej fazie co na sprzęcie).
+/// Return from `IntrWait`, calibrated by how soon the game goes on after waking up
+/// (mGBA suite: timers with a prescaler then start in the same phase as on hardware).
 const INTR_WAIT_EXIT_CYCLES: u32 = 40;
 
-/// Stała część kosztu funkcji matematycznych (wejście i wyjście razem); reszta zależy od
-/// argumentów (mGBA suite: timing, BIOS Division/Sqrt/ArcTan). Bez odczytu numeru funkcji,
-/// jak w `SWI_ENTRY_CYCLES`.
+/// Fixed part of the cost of the maths functions (entry and exit together); the rest depends on the
+/// arguments (mGBA suite: timing, BIOS Division/Sqrt/ArcTan). Without reading the function number,
+/// as in `SWI_ENTRY_CYCLES`.
 const MATH_SWI_CYCLES: u32 = 42;
 
-/// Cykle spędzone w `Div`, `Sqrt`, `ArcTan` i `ArcTan2` poza wejściem i wyjściem; `None` dla
-/// pozostałych funkcji. Model czasów (także liczenie cykli w
-/// `bios_sqrt` i `arctan`) przeniesiony z mGBA, `src/gba/bios.c`: © 2013–2015 Jeffrey Pfau, MPL-2.0.
+/// Cycles spent in `Div`, `Sqrt`, `ArcTan` and `ArcTan2` apart from entry and exit; `None` for the
+/// other functions. The timing model (including the cycle counts in
+/// `bios_sqrt` and `arctan`) is ported from mGBA, `src/gba/bios.c`: © 2013–2015 Jeffrey Pfau, MPL-2.0.
 fn math_cycles(num: u8, r0: u32, r1: u32) -> Option<u32> {
     match num {
         0x06 => Some(div_cycles(r0 as i32, r1 as i32)),
         0x07 => Some(div_cycles(r1 as i32, r0 as i32)),
         0x08 => Some(bios_sqrt(r0).1),
         0x09 => Some(arctan(r0 as i32).cycles),
-        // Na osiach BIOS nie liczy wielomianu.
+        // On the axes the BIOS does not compute the polynomial.
         0x0A => Some(arctan2(r0 as i32, r1 as i32).1.map_or(11, |t| t.cycles)),
         _ => None,
     }
@@ -81,18 +81,18 @@ fn math_cycles(num: u8, r0: u32, r1: u32) -> Option<u32> {
 
 pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
     let intr = matches!(num, 0x04 | 0x05);
-    // `IntrWait` po przerwaniu wykonuje się u nas ponownie, ale na sprzęcie to tylko kolejny
-    // obrót pętli wewnątrz BIOS-u: bez drugiego wejścia przez SWI (mGBA suite: timer count-up).
-    // Przed wykonaniem funkcji, bo ta nadpisuje rejestry z argumentami.
+    // After an interrupt our `IntrWait` is executed again, but on hardware it is just another
+    // turn of a loop inside the BIOS: no second entry through SWI (mGBA suite: timer count-up).
+    // Done before the function runs, because the function overwrites the argument registers.
     let math = math_cycles(num, cpu.regs.get(0), cpu.regs.get(1));
     if !(intr && cpu.swi_retry) {
-        // Dispatcher BIOS-u czyta numer funkcji spod `lr - 2`, czyli z instrukcji SWI.
+        // The BIOS dispatcher reads the function number from `lr - 2`, that is, from the SWI instruction.
         let number_addr = cpu
             .next_instruction_addr()
             .wrapping_add(if cpu.regs.thumb() { 0 } else { 2 });
         bus.read8(number_addr);
         match math {
-            // Osobno, żeby czekający DMA ruszył na początku, a nie zjadł długiego liczenia.
+            // Separately, so that a waiting DMA starts at the beginning and does not swallow a long computation.
             Some(cycles) => {
                 bus.idle(MATH_SWI_CYCLES);
                 bus.idle(cycles);
@@ -100,8 +100,8 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
             None => bus.idle(SWI_ENTRY_CYCLES),
         }
     }
-    // Po prawdziwym SWI ostatnio pobranym opcodem BIOS-u jest ten spod 0x188+8
-    // (`mov r2, #4`); odczyt BIOS-u z gry zwraca właśnie jego (jsmolka bios, test 2).
+    // After a real SWI the last BIOS opcode fetched is the one at 0x188+8
+    // (`mov r2, #4`); reading the BIOS from a game returns exactly that (jsmolka bios, test 2).
     bus.set_bios_latch(0xE3A0_2004);
     match num {
         0x00 => soft_reset(cpu, bus),
@@ -114,7 +114,7 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
         0x07 => div(cpu, cpu.regs.get(1) as i32, cpu.regs.get(0) as i32),
         0x08 => cpu.regs.set(0, bios_sqrt(cpu.regs.get(0)).0),
         0x09 => {
-            // Prawdziwy BIOS zostawia w r1 i r3 wartości pośrednie wielomianu.
+            // The real BIOS leaves intermediate values of the polynomial in r1 and r3.
             let t = arctan(cpu.regs.get(0) as i32);
             cpu.regs.set(0, t.angle as u32);
             cpu.regs.set(1, t.a as u32);
@@ -126,7 +126,7 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
             if let Some(t) = t {
                 cpu.regs.set(1, t.a as u32);
             }
-            cpu.regs.set(3, 0x170); // stała z prawdziwego BIOS-u
+            cpu.regs.set(3, 0x170); // constant from the real BIOS
         }
         0x0B => cpu_set(cpu, bus),
         0x0C => cpu_fast_set(cpu, bus),
@@ -144,9 +144,9 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
         0x18 => diff_unfilter(cpu, bus, true, true),
         0x19 => sound_bias(bus, cpu.regs.get(0) != 0),
         0x1F => {
-            // MidiKey2Freq(wave, key, fine): częstotliwość próbki dla danej nuty MIDI.
-            // Prawdziwy BIOS liczy tablicami całkowitoliczbowymi; wynik zmiennoprzecinkowy
-            // może się różnić o jedną jednostkę na najmłodszym bicie.
+            // MidiKey2Freq(wave, key, fine): sample frequency for the given MIDI note.
+            // The real BIOS uses integer tables; the floating-point result
+            // may differ by one unit in the lowest bit.
             let base = bus.read32(cpu.regs.get(0).wrapping_add(4)) as f64;
             let (key, fine) = (cpu.regs.get(1) as u8 as f64, cpu.regs.get(2) as u8 as f64);
             cpu.regs.set(
@@ -155,21 +155,21 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
             );
         }
         0x27 => bus.write8(REG_HALTCNT, cpu.regs.get(2) as u8), // CustomHalt
-        _ => {} // sterownik dźwięku BIOS-u (0x1A+) i inne rzadkie funkcje: no-op
+        _ => {} // BIOS sound driver (0x1A+) and other rare functions: no-op
     }
-    // Czekający `IntrWait` nie wychodzi jeszcze z BIOS-u, więc za wyjście płaci dopiero na końcu.
+    // A waiting `IntrWait` has not left the BIOS yet, so it pays for the exit only at the end.
     if !(intr && cpu.swi_retry) {
         bus.bios_exit_cost(match num {
             0x02 | 0x03 => HALT_EXIT_CYCLES,
             0x04 | 0x05 => INTR_WAIT_EXIT_CYCLES,
-            _ if math.is_some() => 0, // policzone w całości na wejściu
+            _ if math.is_some() => 0, // charged in full on entry
             _ => SWI_EXIT_CYCLES,
         });
     }
-    // Prawdziwy BIOS wraca z SWI przez `movs pc, lr`, czyli opróżnia potok i pobiera od nowa
-    // dwa opcody z adresu powrotu (to kosztuje, zwłaszcza w ROM-ie).
+    // The real BIOS returns from SWI with `movs pc, lr`, so it flushes the pipeline and fetches again
+    // two opcodes from the return address (which costs time, especially in ROM).
     if !cpu.flushed {
-        // Podczas wykonywania SWI `next_instruction_addr` wskazuje samą instrukcję SWI.
+        // While a SWI is executing, `next_instruction_addr` points at the SWI instruction itself.
         let ret = cpu
             .next_instruction_addr()
             .wrapping_add(if cpu.regs.thumb() { 2 } else { 4 });
@@ -214,34 +214,34 @@ fn register_ram_reset<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
         clear(bus, 0x0700_0000, 0x400);
     }
     if flags & 0x80 != 0 {
-        clear(bus, IO + 0x04, 0x54); // rejestry wideo (poza DISPCNT)
-        // Prawdziwy BIOS zostawia macierze afiniczne BG2/BG3 jako jedność (PA = PD = 0x100); gry
-        // (np. Pokémon FireRed w scenie Oaka) polegają na tym i nigdy ich nie ustawiają.
+        clear(bus, IO + 0x04, 0x54); // video registers (except DISPCNT)
+        // The real BIOS leaves the BG2/BG3 affine matrices as identity (PA = PD = 0x100); games
+        // (e.g. Pokémon FireRed in the Oak scene) rely on it and never set them.
         for reg in [0x20, 0x26, 0x30, 0x36] {
             bus.write16(IO + reg, 0x0100);
         }
         clear(bus, IO + 0xB0, 0x30); // DMA
-        clear(bus, IO + 0x100, 0x10); // timery
-        bus.write16(IO, 0x0080); // wymuszony blank – tak zostawia BIOS
+        clear(bus, IO + 0x100, 0x10); // timers
+        bus.write16(IO, 0x0080); // forced blank: this is how the BIOS leaves it
     }
 }
 
-// ---- dźwięk -----------------------------------------------------------------
+// ---- sound -----------------------------------------------------------------
 
-/// SWI 0x19 `SoundBias`: ustawia poziom DC wyjścia dźwięku (bity 1–9 SOUNDBIAS) na 0x200
-/// lub 0. Prawdziwy BIOS zmienia go stopniowo, by uniknąć trzasku; my skaczemy od razu,
-/// bo APU i tak filtruje składową stałą.
+/// SWI 0x19 `SoundBias`: sets the DC level of the sound output (bits 1–9 of SOUNDBIAS) to 0x200
+/// or 0. The real BIOS changes it gradually to avoid a pop; we jump at once,
+/// because the APU filters out the DC component anyway.
 fn sound_bias<B: Bus>(bus: &mut B, high: bool) {
     let reg = bus.read16(IO + 0x88);
     let bias = if high { 0x200 } else { 0 };
     bus.write16(IO + 0x88, (reg & !0x3FE) | bias);
 }
 
-// ---- oczekiwanie na przerwania ------------------------------------------------
+// ---- waiting for interrupts ------------------------------------------------
 
-/// `IntrWait`/`VBlankIntrWait`. Jeśli żądane przerwanie jeszcze nie nadeszło,
-/// usypiamy CPU i **cofamy PC na SWI** – po obsłużeniu IRQ instrukcja wykona się
-/// ponownie i sprawdzi flagi ponownie (jak pętla w prawdziwym BIOS-ie).
+/// `IntrWait`/`VBlankIntrWait`. If the requested interrupt has not arrived yet,
+/// we put the CPU to sleep and **move PC back to the SWI**: once the IRQ is handled, the instruction
+/// runs again and checks the flags again (like the loop in the real BIOS).
 fn intr_wait<B: Bus>(cpu: &mut Cpu, bus: &mut B, discard: bool, mask: u16) {
     let retry = std::mem::take(&mut cpu.swi_retry);
     let mut flags = bus.read16(BIOS_IF_FLAGS);
@@ -256,7 +256,7 @@ fn intr_wait<B: Bus>(cpu: &mut Cpu, bus: &mut B, discard: bool, mask: u16) {
     bus.write16(REG_IME, 1);
     bus.write8(REG_HALTCNT, 0);
     cpu.swi_retry = true;
-    // PC wskazuje A+8 (ARM) / A+4 (Thumb), gdzie A to adres SWI.
+    // PC points at A+8 (ARM) / A+4 (Thumb), where A is the address of the SWI.
     let swi_addr = cpu
         .regs
         .pc()
@@ -264,11 +264,11 @@ fn intr_wait<B: Bus>(cpu: &mut Cpu, bus: &mut B, discard: bool, mask: u16) {
     cpu.write_pc(bus, swi_addr);
 }
 
-// ---- matematyka --------------------------------------------------------------
+// ---- maths -------------------------------------------------------------------
 
 fn div(cpu: &mut Cpu, num: i32, den: i32) {
     let (q, r) = if den == 0 {
-        // Na sprzęcie BIOS wpada w pętlę; zwracamy wartości jak dla dzielenia przez ~0.
+        // On hardware the BIOS gets stuck in a loop; we return values as for division by ~0.
         (if num < 0 { -1 } else { 1 }, num)
     } else {
         (num.wrapping_div(den), num.wrapping_rem(den))
@@ -278,21 +278,21 @@ fn div(cpu: &mut Cpu, num: i32, den: i32) {
     cpu.regs.set(3, (q as i64).unsigned_abs() as u32);
 }
 
-/// Pętla dzielenia BIOS-u robi jeden obrót na każdy bit ilorazu (liczy na modułach).
+/// The division loop of the BIOS makes one turn per bit of the quotient (it works on absolute values).
 fn div_cycles(num: i32, den: i32) -> u32 {
     let loops =
         den.unsigned_abs().leading_zeros() as i32 - num.unsigned_abs().leading_zeros() as i32;
     11 + 13 * loops.max(1) as u32
 }
 
-/// Pierwiastek całkowity metodą Newtona, tak jak robi to BIOS: (wynik, cykle). Czas zależy od
-/// liczby iteracji i długości dzieleń w środku, więc liczymy go przy okazji.
+/// Integer square root by Newton's method, as in the BIOS: (result, cycles). The time depends on
+/// the number of iterations and the length of the divisions inside, so it is counted along the way.
 fn bios_sqrt(x: u32) -> (u32, u32) {
     if x == 0 {
         return (0, 53);
     }
     let mut cycles = 15;
-    // Pierwsze przybliżenie: potęga dwójki w okolicy pierwiastka.
+    // First approximation: a power of two near the root.
     let (mut upper, mut bound) = (x, 1u32);
     while bound < upper {
         upper >>= 1;
@@ -301,7 +301,7 @@ fn bios_sqrt(x: u32) -> (u32, u32) {
     }
     loop {
         cycles += 6;
-        // `x / bound` dzieleniem pisemnym: najpierw wyrównanie dzielnika, potem bity ilorazu.
+        // `x / bound` by long division: first align the divisor, then the bits of the quotient.
         let (mut rest, mut quotient, mut shifted) = (x, 0u32, bound);
         loop {
             cycles += 5;
@@ -333,22 +333,22 @@ fn bios_sqrt(x: u32) -> (u32, u32) {
     }
 }
 
-/// Wynik `ArcTan` razem z tym, co BIOS przy okazji zostawia w rejestrach.
+/// The result of `ArcTan` together with what the BIOS leaves in registers along the way.
 #[derive(Debug, PartialEq)]
 struct Atan {
     angle: i32,
-    /// `-(tan²)` w 1.14 (trafia do r1).
+    /// `-(tan²)` in 1.14 (goes to r1).
     a: i32,
-    /// Wartość wielomianu przed ostatnim mnożeniem (trafia do r3).
+    /// Value of the polynomial before the last multiplication (goes to r3).
     b: i32,
-    /// Czas liczenia: mnożenia BIOS-u trwają tym dłużej, im szersze liczby.
+    /// Computing time: the BIOS multiplications take longer the wider the numbers are.
     cycles: u32,
 }
 
-/// Aproksymacja wielomianowa z oryginalnego BIOS-u (wejście: tan w 1.14).
+/// Polynomial approximation from the original BIOS (input: tan in 1.14).
 fn arctan(i: i32) -> Atan {
-    // Wszystkie mnożenia zawijają się jak 32-bitowe rejestry – wejście spoza
-    // zakresu ±0x4000 też daje deterministyczny wynik (jsmolka/Peter Lemon testują takie).
+    // All multiplications wrap like 32-bit registers, so input outside
+    // ±0x4000 also gives a deterministic result (jsmolka/Peter Lemon test such input).
     let mut cycles = 37;
     let mut mul = |x: i32, y: i32| {
         let product = x.wrapping_mul(y);
@@ -368,8 +368,8 @@ fn arctan(i: i32) -> Atan {
     }
 }
 
-/// Kąt wektora (x, y) oraz obliczony po drodze `ArcTan` (`None` – dla wektorów na osiach BIOS
-/// nie liczy wielomianu, więc nie rusza też r1).
+/// Angle of the vector (x, y) and the `ArcTan` computed on the way (`None`: for vectors on the axes the
+/// BIOS does not compute the polynomial, so it does not touch r1 either).
 fn arctan2(x: i32, y: i32) -> (i32, Option<Atan>) {
     if y == 0 {
         return (if x >= 0 { 0 } else { 0x8000 }, None);
@@ -377,7 +377,7 @@ fn arctan2(x: i32, y: i32) -> (i32, Option<Atan>) {
     if x == 0 {
         return (if y >= 0 { 0x4000 } else { 0xC000 }, None);
     }
-    // Ośmiu oktantom odpowiada: baza kąta i to, czy liczymy y/x, czy (z minusem) x/y.
+    // Each of the eight octants has a base angle and a choice between y/x and (negated) x/y.
     let (base, steep) = if y >= 0 {
         if x >= 0 && x >= y {
             (0, false)
@@ -403,16 +403,16 @@ fn arctan2(x: i32, y: i32) -> (i32, Option<Atan>) {
     (angle, Some(t))
 }
 
-// ---- kopiowanie ----------------------------------------------------------------
+// ---- copying -------------------------------------------------------------------
 
-/// Prawdziwy BIOS nie pozwala się odczytać: `CpuSet`/`CpuFastSet` nic nie robią, gdy początek
-/// lub koniec źródła wypada poniżej 0x02000000 (także w lustrach tego obszaru).
+/// The real BIOS cannot be read: `CpuSet`/`CpuFastSet` do nothing when the beginning
+/// or end of the source lies below 0x02000000 (also in mirrors of that area).
 fn source_rejected(src: u32, bytes: u32) -> bool {
     src & 0x0E00_0000 == 0 || src.wrapping_add(bytes) & 0x0E00_0000 == 0
 }
 
-// Adresów celowo nie wyrównujemy: BIOS też tego nie robi. Pamięci 16/32-bitowe ignorują młodsze
-// bity same, a SRAM (8-bit) je widzi – różnica jest więc obserwowalna (mGBA suite: Memory).
+// The addresses are deliberately not aligned: the BIOS does not do it either. 16/32-bit memories ignore
+// the low bits themselves, while SRAM (8-bit) sees them, so the difference is observable (mGBA suite: Memory).
 
 fn cpu_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     let mut src = cpu.regs.get(0);
@@ -424,7 +424,7 @@ fn cpu_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     if source_rejected(src, count.wrapping_mul(size)) {
         return;
     }
-    // BIOS czyta półsłowa przez `ldrh`, a ten spod nieparzystego adresu rotuje wynik o 8 bitów.
+    // The BIOS reads halfwords with `ldrh`, which rotates the result by 8 bits at an odd address.
     let read = |bus: &mut B, addr: u32| {
         if size == 4 {
             bus.read32(addr)
@@ -451,7 +451,7 @@ fn cpu_fast_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     let mut src = cpu.regs.get(0);
     let mut dst = cpu.regs.get(1);
     let ctl = cpu.regs.get(2);
-    let count = ((ctl & 0x1F_FFFF) + 7) & !7; // zaokrąglane w górę do 8 słów
+    let count = ((ctl & 0x1F_FFFF) + 7) & !7; // rounded up to 8 words
     let fill = ctl & (1 << 24) != 0;
     if source_rejected(src, count.wrapping_mul(4)) {
         return;
@@ -467,10 +467,10 @@ fn cpu_fast_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     }
 }
 
-// ---- transformacje afiniczne ------------------------------------------------------
+// ---- affine transformations ------------------------------------------------------
 
 fn sin_cos(theta: u16) -> (f64, f64) {
-    // BIOS korzysta z 8 starszych bitów kąta (tablica 256 wpisów).
+    // The BIOS uses the 8 upper bits of the angle (a table of 256 entries).
     let angle = (theta >> 8) as f64 * std::f64::consts::TAU / 256.0;
     (angle.sin(), angle.cos())
 }
@@ -522,10 +522,10 @@ fn obj_affine_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     }
 }
 
-// ---- dekompresja ----------------------------------------------------------------------
+// ---- decompression ----------------------------------------------------------------------
 
-/// Zapisuje zdekompresowane dane. Wariant „VRAM" musi pisać półsłowami, bo
-/// 8-bitowe zapisy do VRAM/palety duplikują bajt.
+/// Writes decompressed data. The "VRAM" variant has to write halfwords, because
+/// 8-bit writes to VRAM/palette duplicate the byte.
 fn write_out<B: Bus>(bus: &mut B, dst: u32, data: &[u8], halfword: bool) {
     if halfword {
         for (i, ch) in data.chunks(2).enumerate() {
@@ -609,14 +609,14 @@ fn huffman<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     let src = cpu.regs.get(0);
     let dst = cpu.regs.get(1);
     let header = bus.read32(src);
-    let bits = (header & 0xF) as usize; // szerokość symbolu: 4 lub 8
+    let bits = (header & 0xF) as usize; // symbol width: 4 or 8
     let size = (header >> 8) as usize;
     let tree = src + 4;
     let root = tree + 1;
-    let mut p = tree + bus.read8(tree) as u32 * 2 + 2; // początek strumienia bitów
+    let mut p = tree + bus.read8(tree) as u32 * 2 + 2; // beginning of the bit stream
     let mut out: Vec<u8> = Vec::with_capacity(size + 4);
     let (mut cur_byte, mut filled) = (0u32, 0usize);
-    let mut node = root; // stan drzewa przechodzi między słowami strumienia
+    let mut node = root; // the state of the tree carries over between words of the stream
     while out.len() < size {
         let word = bus.read32(p);
         p += 4;
@@ -643,7 +643,7 @@ fn huffman<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
         }
     }
     while !out.len().is_multiple_of(4) {
-        out.push(0); // wyjście zapisywane jest słowami
+        out.push(0); // output is written in words
     }
     for (i, ch) in out.chunks(4).enumerate() {
         bus.write32(
@@ -745,9 +745,9 @@ mod tests {
         let mut cpu = cpu_with(&[(0, 0x80)]);
         hle_swi(&mut cpu, &mut bus, 0x01);
         for reg in [0x20, 0x26, 0x30, 0x36] {
-            assert_eq!(bus.read16(IO + reg), 0x0100, "PA/PD przy {reg:#x}");
+            assert_eq!(bus.read16(IO + reg), 0x0100, "PA/PD at {reg:#x}");
         }
-        assert_eq!(bus.read16(IO + 0x22), 0, "PB ma zostać wyzerowane");
+        assert_eq!(bus.read16(IO + 0x22), 0, "PB should be cleared");
     }
 
     #[test]
@@ -765,12 +765,12 @@ mod tests {
     #[test]
     fn midi_key_to_freq_halves_per_octave_down() {
         let mut bus = FlatBus::new(0x100);
-        bus.write32(0x10 + 4, 7_040 * 1024); // częstotliwość wzorcowa próbki
+        bus.write32(0x10 + 4, 7_040 * 1024); // reference frequency of the sample
         let mut cpu = cpu_with(&[(0, 0x10), (1, 180), (2, 0)]);
         hle_swi(&mut cpu, &mut bus, 0x1F);
-        assert_eq!(cpu.regs.get(0), 7_040 * 1024); // klawisz 180 → bez zmiany
+        assert_eq!(cpu.regs.get(0), 7_040 * 1024); // key 180 → unchanged
         cpu.regs.set(0, 0x10);
-        cpu.regs.set(1, 168); // oktawa niżej
+        cpu.regs.set(1, 168); // an octave lower
         hle_swi(&mut cpu, &mut bus, 0x1F);
         assert_eq!(cpu.regs.get(0), 7_040 * 512);
     }
@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn arctan_leaves_intermediate_values_in_r1_and_r3() {
-        // Wartości zmierzone na sprzęcie (mGBA suite: BIOS math).
+        // Values measured on hardware (mGBA suite: BIOS math).
         let mut bus = FlatBus::new(0x100);
         let mut cpu = cpu_with(&[(0, 0x3FFF)]);
         hle_swi(&mut cpu, &mut bus, 0x09);
@@ -806,7 +806,7 @@ mod tests {
 
     #[test]
     fn math_timing_depends_on_the_arguments() {
-        // Te same argumenty co w sekcji „timing” zestawu mGBA.
+        // The same arguments as in the "timing" section of the mGBA suite.
         assert_eq!(math_cycles(0x06, 0x1234_5678, 0xFF), Some(284));
         assert_eq!(math_cycles(0x06, 0xFF, 0x1234_5678), Some(24));
         assert_eq!(math_cycles(0x07, 0xFF, 0x1234_5678), Some(284));
@@ -814,7 +814,7 @@ mod tests {
         assert_eq!(math_cycles(0x08, 0xFF, 0), Some(168));
         assert_eq!(math_cycles(0x08, 0x1234_5678, 0), Some(1084));
         assert_eq!(math_cycles(0x09, 0xFF, 0), Some(53));
-        // Znak nie wydłuża dzielenia, a wektor na osi nie wymaga wielomianu.
+        // The sign does not make division longer, and a vector on an axis needs no polynomial.
         assert_eq!(
             math_cycles(0x06, -1000i32 as u32, 3),
             math_cycles(0x06, 1000, 3)
@@ -834,7 +834,7 @@ mod tests {
 
     #[test]
     fn cpu_set_copies_and_fills() {
-        // FlatBus ignoruje starsze bity adresu, więc 0x0200_0000 to ten sam bufor co 0.
+        // FlatBus ignores the upper address bits, so 0x0200_0000 is the same buffer as 0.
         const SRC: u32 = 0x0200_0000;
         let mut bus = FlatBus::new(0x1000);
         for i in 0..4u32 {
@@ -866,8 +866,8 @@ mod tests {
     #[test]
     fn lz77_decompresses_literals_and_backrefs() {
         let mut bus = FlatBus::new(0x1000);
-        // nagłówek: typ 0x10, rozmiar 6; flagi 0b00010000: 3 literały, 1 referencja
-        // literały 'a','b','c'; ref: len=3 (0), disp=3 (2) -> "abc"
+        // header: type 0x10, size 6; flags 0b00010000: 3 literals, 1 reference
+        // literals 'a','b','c'; ref: len=3 (0), disp=3 (2) -> "abc"
         let data = [0x10, 6, 0, 0, 0b0001_0000, b'a', b'b', b'c', 0x00, 0x02];
         bus.load(0, &data);
         let mut cpu = cpu_with(&[(0, 0), (1, 0x100)]);

@@ -1,10 +1,10 @@
-//! Testy zgodności na ROM-ach `jsmolka/gba-tests` (licencja MIT, pobierane osobno).
+//! Conformance tests on the `jsmolka/gba-tests` ROMs (MIT licence, downloaded separately).
 //!
-//! Ustaw `KVARZ_TEST_ROMS` na katalog z klonem repozytorium, np.
-//! `git clone https://github.com/jsmolka/gba-tests` i
+//! Set `KVARZ_TEST_ROMS` to the directory with a clone of the repository, e.g.
+//! `git clone https://github.com/jsmolka/gba-tests` and
 //! `KVARZ_TEST_ROMS=./gba-tests cargo test -p gba-core --test jsmolka -- --nocapture`.
-//! Bez zmiennej testy są pomijane. Wynik: R12 == 0 po zakończeniu = wszystkie testy
-//! zaliczone, w przeciwnym razie R12 zawiera numer pierwszego nieudanego.
+//! Without the variable the tests are skipped. Result: R12 == 0 at the end = all tests
+//! passed, otherwise R12 holds the number of the first failed one.
 
 use std::path::PathBuf;
 
@@ -14,17 +14,17 @@ fn rom_dir() -> Option<PathBuf> {
     std::env::var_os("KVARZ_TEST_ROMS").map(PathBuf::from)
 }
 
-/// Wynik uruchomienia ROM-u testowego.
+/// Result of running a test ROM.
 struct Outcome {
     r12: u32,
-    /// PC po zakończeniu: ROM testowy kończy w pętli `idle: b idle`.
+    /// PC at the end: a test ROM finishes in the loop `idle: b idle`.
     pc: u32,
-    /// `true`, jeśli PC nie zmienił się przez dodatkowe klatki (CPU siedzi w pętli końcowej).
+    /// `true` if PC has not changed for additional frames (the CPU sits in the final loop).
     parked: bool,
     frame: Vec<u32>,
 }
 
-/// Uruchamia ROM przez `frames` klatek (+2 klatki kontrolne, czy CPU stoi w pętli końcowej).
+/// Runs a ROM for `frames` frames (+2 control frames to see whether the CPU stays in the final loop).
 fn run_rom(relative: &str, frames: usize) -> Option<Outcome> {
     let path = rom_dir()?.join(relative);
     let rom = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
@@ -44,18 +44,18 @@ fn run_rom(relative: &str, frames: usize) -> Option<Outcome> {
     })
 }
 
-/// R12 == 0 jest też stanem początkowym, więc samo to nic nie dowodzi – wymagamy
-/// jeszcze, by CPU dotarł do pętli końcowej w ROM-ie (testy nie wyszły w las).
+/// R12 == 0 is also the initial state, so by itself it proves nothing; we also require
+/// the CPU to have reached the final loop in ROM (the tests did not run astray).
 fn expect_pass(relative: &str, frames: usize) {
     match run_rom(relative, frames) {
-        None => eprintln!("pominięto {relative}: brak KVARZ_TEST_ROMS"),
+        None => eprintln!("skipped {relative}: KVARZ_TEST_ROMS is not set"),
         Some(o) => {
-            assert_eq!(o.r12, 0, "{relative}: pierwszy nieudany test = {}", o.r12);
-            // Pętla końcowa leży w ROM-ie; `nes.gba` kopiuje się najpierw do VRAM (0x06…).
+            assert_eq!(o.r12, 0, "{relative}: first failed test = {}", o.r12);
+            // The final loop lies in ROM; `nes.gba` first copies itself to VRAM (0x06…).
             let region = o.pc >> 24;
             assert!(
                 matches!(region, 6 | 8 | 9) && o.parked,
-                "{relative}: CPU nie zakończył testów (PC = {:#010x})",
+                "{relative}: the CPU did not finish the tests (PC = {:#010x})",
                 o.pc
             );
         }
@@ -79,7 +79,7 @@ fn memory() {
 
 #[test]
 fn nes() {
-    // nes.gba sprawdza m.in. wykonywanie kodu z VRAM i model potoku.
+    // nes.gba checks, among others, running code from VRAM and the pipeline model.
     expect_pass("nes/nes.gba", 240);
 }
 
@@ -89,7 +89,7 @@ fn ppu_demos_draw_something() {
         if let Some(o) = run_rom(rom, 10) {
             assert!(
                 o.frame.iter().any(|&p| p != o.frame[0]),
-                "{rom}: obraz jest jednolity"
+                "{rom}: the picture is uniform"
             );
         }
     }
@@ -109,12 +109,12 @@ fn save_roms_run() {
 
 #[test]
 fn bios() {
-    // bios.gba sprawdza funkcje BIOS-u (HLE) oraz ochronę odczytu BIOS-u.
+    // bios.gba checks the BIOS functions (HLE) and the read protection of the BIOS.
     expect_pass("bios/bios.gba", 240);
 }
 
-/// Save state na prawdziwych ROM-ach (różne typy pamięci zapisu): po wczytaniu stanu
-/// emulacja musi przebiec bit w bit tak samo jak za pierwszym razem.
+/// Save state on real ROMs (different kinds of save memory): after loading a state the
+/// emulation must run bit for bit as it did the first time.
 #[test]
 fn save_states_are_deterministic_on_real_roms() {
     let Some(dir) = rom_dir() else { return };
@@ -141,14 +141,14 @@ fn save_states_are_deterministic_on_real_roms() {
         }
         assert!(
             expected == (gba.snapshot(), gba.framebuffer().to_vec()),
-            "{rom}: stan po wczytaniu się rozjechał"
+            "{rom}: the state diverged after loading"
         );
     }
 }
 
-/// Test dymny: każdy ROM z `KVARZ_EXTRA_ROMS` (np. dema PeterLemon/GBA) ma przejść 120 klatek
-/// bez paniki. Demka dźwiękowe mogą mieć pusty ekran, więc jednolite obrazy tylko raportujemy,
-/// a test oblewamy dopiero, gdy jest ich większość (wtedy rdzeń coś psuje globalnie).
+/// Smoke test: every ROM from `KVARZ_EXTRA_ROMS` (e.g. the PeterLemon/GBA demos) must run 120 frames
+/// without a panic. Sound demos may have an empty screen, so uniform pictures are only reported,
+/// and the test fails only when they are the majority (then the core breaks something globally).
 #[test]
 fn extra_roms_smoke() {
     let Some(dir) = std::env::var_os("KVARZ_EXTRA_ROMS").map(PathBuf::from) else {
@@ -162,19 +162,23 @@ fn extra_roms_smoke() {
             if path.is_dir() {
                 stack.push(path);
             } else if path.extension().is_some_and(|e| e == "gba") {
-                let mut gba = Gba::new(std::fs::read(&path).expect("odczyt ROM-u"), None, true);
+                let mut gba = Gba::new(
+                    std::fs::read(&path).expect("could not read the ROM"),
+                    None,
+                    true,
+                );
                 for _ in 0..120 {
                     gba.run_frame();
                 }
                 let fb = gba.framebuffer();
                 if fb.iter().all(|&p| p == fb[0]) {
-                    eprintln!("jednolity obraz: {}", path.display());
+                    eprintln!("uniform picture: {}", path.display());
                     blank += 1;
                 }
                 checked += 1;
             }
         }
     }
-    eprintln!("sprawdzono {checked} ROM-ów, w tym {blank} z pustym ekranem");
-    assert!(blank * 2 <= checked, "większość ROM-ów daje pusty ekran");
+    eprintln!("checked {checked} ROMs, {blank} of them with an empty screen");
+    assert!(blank * 2 <= checked, "most ROMs give an empty screen");
 }

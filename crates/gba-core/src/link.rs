@@ -1,19 +1,19 @@
-//! Kabel połączeniowy (SIO) między dwiema konsolami – część rdzenia niezależna od transportu.
+//! Link cable (SIO) between two consoles: the part of the core that does not depend on the transport.
 //!
-//! Rdzeń nie zna sieci: gdy łącze jest włączone ([`SysBus::link_enable`]), transfer rozpoczęty
-//! jako master nie kończy się sam. Zamiast tego rdzeń zgłasza go ([`SysBus::link_take_started`]),
-//! a frontend – po wymianie danych z drugą konsolą – kończy go
-//! ([`SysBus::link_complete_master`]) albo dostarcza do konsoli‑slave
-//! ([`SysBus::link_receive_as_slave`]). Wymiana odbywa się na granicy klatek, więc oba
-//! emulatory muszą działać w lockstepie (po jednej klatce na wymianę).
+//! The core knows nothing about networks: when the link is on ([`SysBus::link_enable`]), a transfer started
+//! as master does not finish by itself. Instead the core reports it ([`SysBus::link_take_started`]),
+//! and the frontend, after exchanging data with the other console, either completes it
+//! ([`SysBus::link_complete_master`]) or delivers it to the slave console
+//! ([`SysBus::link_receive_as_slave`]). The exchange takes place on frame boundaries, so both
+//! emulators must run in lockstep (one frame per exchange).
 //!
-//! Rejestry: GBATEK „GBA Communication Ports” – SIODATA32/SIOMULTI0–3 (0x120), SIOMULTI_SEND /
+//! Registers: GBATEK "GBA Communication Ports": SIODATA32/SIOMULTI0–3 (0x120), SIOMULTI_SEND /
 //! SIODATA8 (0x12A), SIOCNT (0x128).
-//! Obsługiwane tryby: Normal 8‑bit, Normal 32‑bit i Multi‑Player (2 konsole). UART i JOY BUS nie.
+//! Supported modes: Normal 8-bit, Normal 32-bit and Multi-Player (2 consoles). Not UART or JOY BUS.
 
 use crate::sysbus::{IRQ_SERIAL, SysBus};
 
-/// Tryb transferu (bity 12–13 SIOCNT).
+/// Transfer mode (bits 12–13 of SIOCNT).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkMode {
     Normal8,
@@ -40,27 +40,27 @@ impl LinkMode {
     }
 }
 
-/// Transfer rozpoczęty przez tę konsolę jako master.
+/// A transfer started by this console as master.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkTransfer {
     pub mode: LinkMode,
-    /// Dane wysyłane: 8 bitów (Normal8), 32 bity (Normal32) albo 16 bitów (Multi).
+    /// Data sent: 8 bits (Normal8), 32 bits (Normal32) or 16 bits (Multi).
     pub data: u32,
 }
 
-/// Stan rejestrów danych tej konsoli, który jest odpowiedzią dla mastera.
+/// State of this console's data registers, which is the response for the master.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LinkSnapshot {
     /// SIODATA32 (0x120).
     pub data32: u32,
     /// SIODATA8 / SIOMULTI_SEND (0x12A).
     pub data16: u16,
-    /// (Uzbrojony = bit Start ustawiony i zegar zewnętrzny.)
-    /// Który tryb Normal slave ma uzbrojony (`None` = żaden).
+    /// (Armed = Start bit set and external clock.)
+    /// Which Normal mode the slave has armed (`None` = none).
     pub armed_normal: Option<LinkModeArmed>,
 }
 
-/// Uzbrojony slave: tryb Normal8 albo Normal32.
+/// Armed slave: mode Normal8 or Normal32.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkModeArmed {
     Normal8,
@@ -68,7 +68,7 @@ pub enum LinkModeArmed {
 }
 
 impl LinkSnapshot {
-    /// Odpowiedź dla mastera, który wysłał transfer w trybie `mode`; `None` = nikt nie odpowiada.
+    /// Response for a master that sent a transfer in mode `mode`; `None` = nobody answers.
     pub fn reply_for(&self, mode: LinkMode) -> Option<u32> {
         match (mode, self.armed_normal) {
             (LinkMode::Normal8, Some(LinkModeArmed::Normal8)) => {
@@ -82,18 +82,18 @@ impl LinkSnapshot {
 }
 
 impl SysBus {
-    /// Włącza lub wyłącza łącze (też „odświeża” je po resecie albo wczytaniu stanu: porzuca
-    /// transfer w toku). Wyłączone = samotna konsola – transfery kończą się same.
+    /// Turns the link on or off (also "refreshes" it after a reset or loading a state: drops
+    /// the transfer in progress). Off = a lone console, whose transfers finish by themselves.
     pub fn link_enable(&mut self, on: bool) {
         self.link_on = on;
         self.link_tx = None;
         if self.link_waiting {
             self.link_waiting = false;
-            self.link_finish(true); // przerwany transfer: Start się zeruje, bez przerwania
+            self.link_finish(true); // aborted transfer: Start is cleared, no interrupt
         }
     }
 
-    /// Ustawia rolę na kablu: `child = false` dla hosta (rodzic), `true` dla klienta (dziecko).
+    /// Sets the role on the cable: `child = false` for the host (parent), `true` for the client (child).
     pub fn link_set_child(&mut self, child: bool) {
         self.link_child = child;
     }
@@ -102,12 +102,12 @@ impl SysBus {
         self.link_on
     }
 
-    /// Transfer rozpoczęty w tej klatce (jeśli był); każdy zgłaszany jest tylko raz.
+    /// The transfer started in this frame (if any); each is reported only once.
     pub fn link_take_started(&mut self) -> Option<LinkTransfer> {
         self.link_tx.take()
     }
 
-    /// Dane tej konsoli do odesłania masterowi.
+    /// This console's data to send back to the master.
     pub fn link_snapshot(&self) -> LinkSnapshot {
         let cnt = self.link_sio_cnt();
         let armed = cnt & 0x80 != 0 && cnt & 1 == 0;
@@ -127,7 +127,7 @@ impl SysBus {
         }
     }
 
-    /// Kończy własny transfer odpowiedzią drugiej konsoli (`None` = brak odpowiedzi, same jedynki).
+    /// Completes our own transfer with the other console's response (`None` = no response, all ones).
     pub fn link_complete_master(&mut self, reply: Option<u32>) {
         if !self.link_waiting {
             return;
@@ -140,21 +140,21 @@ impl SysBus {
                 self.io[0x120..0x124].copy_from_slice(&reply.unwrap_or(u32::MAX).to_le_bytes());
             }
             Some(LinkMode::Multi) => {
-                // SIOMULTI0 = własne dane (master), SIOMULTI1 = odpowiedź slave’a.
+                // SIOMULTI0 = own data (master), SIOMULTI1 = the slave's response.
                 let own = [self.io[0x12A], self.io[0x12B]];
                 self.io[0x120..0x122].copy_from_slice(&own);
                 let theirs = reply.map_or(0xFFFF, |r| r as u16);
                 self.io[0x122..0x124].copy_from_slice(&theirs.to_le_bytes());
                 self.io[0x124..0x128].fill(0xFF);
-                self.io[0x128] &= !0x30; // numer gracza = 0
+                self.io[0x128] &= !0x30; // player number = 0
             }
             None => {}
         }
         self.link_finish(false);
     }
 
-    /// Dostarcza transfer mastera do tej konsoli jako slave’a. Zwraca `true`, jeśli został
-    /// przyjęty (slave w trybie Normal musi być uzbrojony, w Multi wystarczy ten sam tryb).
+    /// Delivers the master's transfer to this console as the slave. Returns `true` if it was
+    /// accepted (in Normal mode the slave must be armed, in Multi the same mode is enough).
     pub fn link_receive_as_slave(&mut self, t: LinkTransfer) -> bool {
         let cnt = self.link_sio_cnt();
         if LinkMode::from_bits(cnt >> 12) != Some(t.mode) {
@@ -163,7 +163,7 @@ impl SysBus {
         match t.mode {
             LinkMode::Normal8 | LinkMode::Normal32 => {
                 if cnt & 0x80 == 0 || cnt & 1 != 0 {
-                    return false; // nieuzbrojony albo zegar wewnętrzny (też master)
+                    return false; // not armed, or internal clock (also a master)
                 }
                 if t.mode == LinkMode::Normal8 {
                     self.io[0x12A] = t.data as u8;
@@ -176,7 +176,7 @@ impl SysBus {
                 self.io[0x120..0x122].copy_from_slice(&(t.data as u16).to_le_bytes());
                 self.io[0x122..0x124].copy_from_slice(&own);
                 self.io[0x124..0x128].fill(0xFF);
-                self.io[0x128] = (self.io[0x128] & !0x30) | 0x10; // numer gracza = 1
+                self.io[0x128] = (self.io[0x128] & !0x30) | 0x10; // player number = 1
             }
         }
         self.link_finish(false);
@@ -187,7 +187,7 @@ impl SysBus {
         u16::from_le_bytes([self.io[0x128], self.io[0x129]])
     }
 
-    /// Kończy transfer: czyści bit Start i zgłasza przerwanie, jeśli jest włączone (bit 14).
+    /// Completes a transfer: clears the Start bit and raises an interrupt if enabled (bit 14).
     fn link_finish(&mut self, silent: bool) {
         self.io[0x128] &= !0x80;
         if !silent && self.link_sio_cnt() & 0x4000 != 0 {
@@ -212,7 +212,7 @@ mod tests {
     const SIODATA32: u32 = 0x0400_0120;
     const SIOSEND: u32 = 0x0400_012A;
 
-    /// Zbiera transfer jednej konsoli i odpowiada na niego drugą (jak frontend co klatkę).
+    /// Collects a transfer from one console and answers it with the other (like the frontend every frame).
     fn exchange(master: &mut SysBus, slave: &mut SysBus) {
         let snap = slave.link_snapshot();
         if let Some(t) = master.link_take_started() {
@@ -225,13 +225,13 @@ mod tests {
     fn normal32_swaps_data_and_raises_irq_on_both() {
         let (mut m, mut s) = (console(), console());
         s.write32(SIODATA32, 0x1111_2222);
-        s.write16(SIOCNT, 0x4000 | 0x1000 | 0x0080); // 32 bit, zegar zewnętrzny, IRQ, Start
+        s.write16(SIOCNT, 0x4000 | 0x1000 | 0x0080); // 32 bit, external clock, IRQ, Start
         m.write32(SIODATA32, 0xAAAA_BBBB);
-        m.write16(SIOCNT, 0x4000 | 0x1000 | 0x0080 | 1); // zegar wewnętrzny
+        m.write16(SIOCNT, 0x4000 | 0x1000 | 0x0080 | 1); // internal clock
         exchange(&mut m, &mut s);
         assert_eq!(m.read32(SIODATA32), 0x1111_2222);
         assert_eq!(s.read32(SIODATA32), 0xAAAA_BBBB);
-        assert_eq!(m.read16(SIOCNT) & 0x80, 0, "bit Start wyzerowany");
+        assert_eq!(m.read16(SIOCNT) & 0x80, 0, "Start bit cleared");
         assert_eq!(s.read16(SIOCNT) & 0x80, 0);
         assert_ne!(m.read16(IF) & IRQ_SERIAL, 0);
         assert_ne!(s.read16(IF) & IRQ_SERIAL, 0);
@@ -247,7 +247,7 @@ mod tests {
         assert_eq!(
             s.read16(IF) & IRQ_SERIAL,
             0,
-            "nieuzbrojony slave nic nie dostaje"
+            "an unarmed slave receives nothing"
         );
     }
 
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn multiplayer_fills_both_slots_and_player_ids() {
         let (mut m, mut s) = (console(), console());
-        s.write16(SIOCNT, 0x2000); // tryb Multi
+        s.write16(SIOCNT, 0x2000); // Multi mode
         s.write16(SIOSEND, 0xBEEF);
         m.write16(SIOSEND, 0xCAFE);
         m.write16(SIOCNT, 0x2000 | 0x0080);
@@ -285,10 +285,10 @@ mod tests {
         s.link_set_child(true);
         m.write16(SIOCNT, 0x2000);
         s.write16(SIOCNT, 0x2000);
-        // SD (bit 3) = „wszystkie konsole gotowe”, SI (bit 2) = 0 rodzic / 1 dziecko.
+        // SD (bit 3) = "all consoles ready", SI (bit 2) = 0 parent / 1 child.
         assert_eq!(m.read16(SIOCNT) & 0xC, 0x8);
         assert_eq!(s.read16(SIOCNT) & 0xC, 0xC);
-        // W trybie Normal i bez kabla te bity są zwykłymi bitami zapisu.
+        // In Normal mode and without a cable these are ordinary writable bits.
         s.write16(SIOCNT, 0x0000);
         assert_eq!(s.read16(SIOCNT) & 0xC, 0);
         s.link_enable(false);
@@ -302,7 +302,7 @@ mod tests {
         s.link_set_child(true);
         s.write16(SIOCNT, 0x2000 | 0x0080);
         assert_eq!(s.link_take_started(), None);
-        assert_eq!(s.read16(SIOCNT) & 0x80, 0, "Start dziecka jest ignorowany");
+        assert_eq!(s.read16(SIOCNT) & 0x80, 0, "the child's Start is ignored");
     }
 
     #[test]
@@ -322,7 +322,7 @@ mod tests {
         assert_ne!(
             m.read16(SIOCNT) & 0x80,
             0,
-            "bez odpowiedzi transfer nie kończy się sam"
+            "without a response the transfer does not finish by itself"
         );
     }
 

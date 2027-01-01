@@ -1,14 +1,14 @@
-//! Serializacja stanu emulatora (save states) i bufor przewijania wstecz.
+//! Serialisation of the emulator state (save states) and the rewind buffer.
 //!
-//! Format jest własny, binarny, little-endian, bez zależności zewnętrznych. Każdy
-//! komponent implementuje [`Snapshot`]; `StateReader` ma „lepki" błąd (po wyczerpaniu
-//! danych zwraca zera i ustawia flagę), więc kod ładowania nie potrzebuje `?` na
-//! każdym polu – poprawność sprawdza się raz na końcu przez [`StateReader::ok`].
+//! The format is our own, binary, little-endian, without external dependencies. Every
+//! component implements [`Snapshot`]; `StateReader` has a "sticky" error (when the data runs
+//! out it returns zeros and sets a flag), so the loading code does not need `?` on
+//! every field: correctness is checked once at the end through [`StateReader::ok`].
 
 use std::collections::VecDeque;
 
 const MAGIC: &[u8; 4] = b"KVRZ";
-/// Zwiększ przy każdej zmianie układu zapisu stanu.
+/// Increase on every change of the save state layout.
 pub const VERSION: u32 = 3;
 
 pub struct StateWriter {
@@ -48,12 +48,12 @@ impl StateWriter {
         self.u8(v as u8);
     }
 
-    /// Bajty o znanej długości (bez prefiksu).
+    /// Bytes of known length (without a prefix).
     pub fn bytes(&mut self, v: &[u8]) {
         self.buf.extend_from_slice(v);
     }
 
-    /// Bajty o zmiennej długości (z prefiksem u32).
+    /// Bytes of variable length (with a u32 prefix).
     pub fn vec(&mut self, v: &[u8]) {
         self.u32(v.len() as u32);
         self.bytes(v);
@@ -75,18 +75,18 @@ impl<'a> StateReader<'a> {
         }
     }
 
-    /// Oznacza odczyt jako nieudany (np. gdy zapisany stan nie pasuje do bieżącej konfiguracji).
+    /// Marks the read as failed (e.g. when the stored state does not match the current configuration).
     pub fn fail(&mut self) {
         self.failed = true;
     }
 
-    /// Czy został jeszcze jakiś nieprzeczytany bajt – po tym poznaje się, że starszy stan nie ma
-    /// pól dopisanych później na końcu.
+    /// Whether any unread byte is left; this is how an older state, without the fields
+    /// later added at the end, is recognised.
     pub fn has_more(&self) -> bool {
         self.pos < self.data.len()
     }
 
-    /// `true`, jeśli żaden odczyt nie wyszedł poza dane.
+    /// `true` if no read went past the data.
     pub fn ok(&self) -> bool {
         !self.failed
     }
@@ -125,7 +125,7 @@ impl<'a> StateReader<'a> {
         self.u8() != 0
     }
 
-    /// Wypełnia `out` bajtami ze strumienia (długość znana).
+    /// Fills `out` with bytes from the stream (known length).
     pub fn bytes_into(&mut self, out: &mut [u8]) {
         let src = self.take(out.len());
         if src.len() == out.len() {
@@ -143,7 +143,7 @@ impl<'a> StateReader<'a> {
     }
 }
 
-/// Komponent, który potrafi zapisać i odtworzyć swój stan.
+/// A component that can save and restore its state.
 pub trait Snapshot {
     fn save(&self, w: &mut StateWriter);
     fn load(&mut self, r: &mut StateReader);
@@ -177,7 +177,7 @@ pub fn crc32(data: &[u8]) -> u32 {
     })
 }
 
-/// Dokleja nagłówek (magia, wersja, CRC ROM-u, długość i CRC danych) do surowego stanu.
+/// Adds a header (magic, version, ROM CRC, length and CRC of the data) to a raw state.
 pub fn wrap(payload: &[u8], rom_crc: u32) -> Vec<u8> {
     let mut w = StateWriter::new();
     w.bytes(MAGIC);
@@ -189,7 +189,7 @@ pub fn wrap(payload: &[u8], rom_crc: u32) -> Vec<u8> {
     w.buf
 }
 
-/// Sprawdza nagłówek i zwraca surowe dane stanu.
+/// Checks the header and returns the raw state data.
 pub fn unwrap(file: &[u8], rom_crc: u32) -> Result<&[u8], String> {
     let mut r = StateReader::new(file);
     let mut magic = [0u8; 4];
@@ -217,9 +217,9 @@ pub fn unwrap(file: &[u8], rom_crc: u32) -> Result<&[u8], String> {
     Ok(payload)
 }
 
-// ---- bufor przewijania wstecz ---------------------------------------------------------------
+// ---- rewind buffer -------------------------------------------------------------------------
 
-/// Zapisuje wartość jako LEB128.
+/// Writes a value as LEB128.
 fn put_varint(out: &mut Vec<u8>, mut v: usize) {
     while v >= 0x80 {
         out.push((v & 0x7F) as u8 | 0x80);
@@ -241,7 +241,7 @@ fn get_varint(data: &[u8], pos: &mut usize) -> usize {
     v
 }
 
-/// Kompresuje `a XOR b` (krótszy operand dopełniony zerami): pary (długość serii zer, bajty niezerowe).
+/// Compresses `a XOR b` (the shorter operand padded with zeros): pairs (length of a zero run, non-zero bytes).
 fn encode_xor(a: &[u8], b: &[u8]) -> Vec<u8> {
     let n = a.len().max(b.len());
     let at = |s: &[u8], i: usize| s.get(i).copied().unwrap_or(0);
@@ -264,7 +264,7 @@ fn encode_xor(a: &[u8], b: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Odtwarza `a` z `b` i delty (`a = b XOR delta`), przycinając do `a_len`.
+/// Restores `a` from `b` and a delta (`a = b XOR delta`), truncating to `a_len`.
 fn decode_xor(b: &[u8], delta: &[u8], a_len: usize) -> Vec<u8> {
     let mut out = b.to_vec();
     out.resize(a_len.max(b.len()), 0);
@@ -287,8 +287,8 @@ struct Delta {
     data: Vec<u8>,
 }
 
-/// Historia stanów do przewijania wstecz. Najnowszy stan trzymamy w całości, starsze jako
-/// skompresowane różnice względem następnego – rok gry mieści się w kilkudziesięciu MB.
+/// History of states for rewinding. The newest state is kept whole, older ones as
+/// compressed differences from the next one, which keeps memory use low.
 pub struct Rewind {
     latest: Vec<u8>,
     deltas: VecDeque<Delta>,
@@ -317,7 +317,7 @@ impl Rewind {
         self.deltas.clear();
     }
 
-    /// Dodaje nowy stan jako najnowszy.
+    /// Adds a new state as the newest.
     pub fn push(&mut self, state: Vec<u8>) {
         if !self.latest.is_empty() {
             let data = encode_xor(&self.latest, &state);
@@ -332,7 +332,7 @@ impl Rewind {
         self.latest = state;
     }
 
-    /// Cofa o jeden stan: zwraca poprzedni stan i czyni go najnowszym.
+    /// Goes back by one state: returns the previous state and makes it the newest.
     pub fn pop(&mut self) -> Option<Vec<u8>> {
         let d = self.deltas.pop_back()?;
         let older = decode_xor(&self.latest, &d.data, d.older_len);
@@ -340,7 +340,7 @@ impl Rewind {
         Some(older)
     }
 
-    /// Przybliżone zużycie pamięci (bajty).
+    /// Approximate memory use (bytes).
     pub fn memory_used(&self) -> usize {
         self.latest.len() + self.deltas.iter().map(|d| d.data.len()).sum::<usize>()
     }
@@ -405,9 +405,9 @@ mod tests {
         b[900] ^= 0x01;
         b.extend_from_slice(&[9, 9, 9]);
         let d = encode_xor(&a, &b);
-        assert!(d.len() < 40, "delta powinna być mała, jest {}", d.len());
+        assert!(d.len() < 40, "the delta should be small, it is {}", d.len());
         assert_eq!(decode_xor(&b, &d, a.len()), a);
-        // odwrotnie: starszy stan dłuższy od nowszego
+        // the other way round: the older state longer than the newer one
         let d2 = encode_xor(&b, &a);
         assert_eq!(decode_xor(&a, &d2, b.len()), b);
     }

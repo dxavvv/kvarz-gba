@@ -1,7 +1,7 @@
-//! Własne, rysowane elementy interfejsu: ikony wektorowe, logo, kafelki i odznaki gier.
+//! Custom-drawn interface elements: vector icons, logo, tiles and game badges.
 //!
-//! Domyślna czcionka egui nie zawiera symboli (▶, ⏸, ⟲…), więc ikony składamy z kształtów –
-//! dzięki temu wyglądają tak samo na każdym systemie i skalują się bez rozmycia.
+//! egui's default font has no symbols (▶, ⏸, ⟲…), so we build the icons from shapes;
+//! they look the same on every system and scale without blurring.
 
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape,
@@ -10,7 +10,7 @@ use eframe::egui::{
 
 use crate::theme::{ACCENT, ACCENT_DIM, CARD, CARD_HOVER, LINE, MUTED, R_MD, R_SM, RAISED, TEXT};
 
-/// Ikony dostępne w kafelkach i pasku narzędzi.
+/// Icons available in tiles and the toolbar.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     Play,
@@ -29,7 +29,7 @@ pub enum Icon {
     MicOff,
 }
 
-/// Rysuje ikonę o środku `c` i „wysokości” `s` (pełny rozmiar pola, nie promień).
+/// Draws an icon with centre `c` and "height" `s` (full size of the field, not the radius).
 pub fn paint_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
     let stroke = Stroke::new((s * 0.10).max(1.5), col);
     match icon {
@@ -58,7 +58,7 @@ pub fn paint_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
             let (a0, sweep) = (-0.55_f32, 4.9_f32);
             let pts = arc_points(c, r, a0, a0 + sweep, 28);
             p.add(Shape::line(pts.clone(), stroke));
-            // Grot strzałki na końcu łuku, zwrócony wzdłuż stycznej.
+            // Arrowhead at the end of the arc, pointing along the tangent.
             let a = a0 + sweep;
             let end = *pts.last().unwrap_or(&c);
             let tangent = vec2(-a.sin(), a.cos());
@@ -105,7 +105,7 @@ pub fn paint_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
             );
         }
         Icon::Fullscreen | Icon::Restore => {
-            // Cztery „narożniki”: na zewnątrz (pełny ekran) albo do środka (wyjście z pełnego ekranu).
+            // Four "corners": outwards (full screen) or inwards (leaving full screen).
             let (at, arm) = if icon == Icon::Fullscreen {
                 (0.38 * s, 0.2 * s)
             } else {
@@ -119,7 +119,7 @@ pub fn paint_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
             }
         }
         Icon::Mic | Icon::MicOff => {
-            // Kapsuła, uchwyt w kształcie litery U, nóżka i podstawa; „wyłączony” ma ukośną kreskę.
+            // Capsule, U-shaped holder, stem and base; "off" has a diagonal stroke.
             let center = c + vec2(0.0, -0.04 * s);
             let r = 0.27 * s;
             p.rect_filled(
@@ -197,7 +197,7 @@ pub fn paint_icon(p: &Painter, c: Pos2, s: f32, icon: Icon, col: Color32) {
     }
 }
 
-/// Punkty łuku okręgu (kąty w radianach, ekran ma oś Y w dół, więc rosnący kąt = zgodnie z zegarem).
+/// Points of a circular arc (angles in radians; the screen's Y axis points down, so a growing angle = clockwise).
 pub fn arc_points(center: Pos2, radius: f32, from: f32, to: f32, segments: usize) -> Vec<Pos2> {
     (0..=segments)
         .map(|i| {
@@ -207,7 +207,7 @@ pub fn arc_points(center: Pos2, radius: f32, from: f32, to: f32, segments: usize
         .collect()
 }
 
-/// Kafelek z ikoną i podpisem. `active` podświetla go akcentem (np. włączone turbo).
+/// Tile with an icon and a label. `active` highlights it with the accent (e.g. turbo on).
 pub fn tile_button(
     ui: &mut Ui,
     size: Vec2,
@@ -219,7 +219,7 @@ pub fn tile_button(
     tile_button_with(ui, size, icon, label, active, enabled, ACCENT)
 }
 
-/// Jak [`tile_button`], ale z własnym kolorem „aktywnego” stanu (np. czerwony dla nagrywania).
+/// Like [`tile_button`], but with its own colour for the "active" state (e.g. red for recording).
 pub fn tile_button_with(
     ui: &mut Ui,
     size: Vec2,
@@ -292,7 +292,7 @@ pub fn tile_button_with(
     resp
 }
 
-/// Przycisk-ikona bez ramki (okrągłe podświetlenie po najechaniu). `tint` zastępuje kolor aktywnego stanu.
+/// Frameless icon button (a round highlight on hover). `tint` replaces the colour of the active state.
 pub fn icon_button(
     ui: &mut Ui,
     size: f32,
@@ -313,7 +313,7 @@ pub fn icon_button(
         };
         p.rect_filled(rect, R_MD, bg);
     }
-    // Ikona nagrywania jest czerwona także w spoczynku – ma być widoczna jako „REC”.
+    // The recording icon is red at rest too, so that it is recognisable as "REC".
     let fg = if active || (icon == Icon::Record && tint.is_some()) {
         accent
     } else if hot {
@@ -325,7 +325,7 @@ pub fn icon_button(
     resp.on_hover_text(tip.as_ref())
 }
 
-/// Karta: wypełniona powierzchnia z zaokrągleniem i marginesem; zajmuje całą dostępną szerokość.
+/// Card: a filled surface with rounding and a margin; takes the whole available width.
 pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(CARD)
@@ -337,7 +337,7 @@ pub fn card(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
 }
 
-/// Podpis sekcji: małe litery kapitalikami w kolorze wyciszonym (jeden styl w całym programie).
+/// Section label: small caps in a muted colour (one style in the whole program).
 pub fn caption(ui: &mut Ui, text: &str) {
     ui.label(
         egui::RichText::new(text)
@@ -347,7 +347,7 @@ pub fn caption(ui: &mut Ui, text: &str) {
     );
 }
 
-/// Wiersz z przełącznikiem: opis po lewej, „suwak” po prawej. Zwraca `true`, gdy wartość się zmieniła.
+/// Row with a switch: description on the left, slider on the right. Returns `true` when the value changed.
 pub fn toggle_row(ui: &mut Ui, label: &str, hint: Option<&str>, value: &mut bool) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -390,7 +390,7 @@ pub fn toggle_row(ui: &mut Ui, label: &str, hint: Option<&str>, value: &mut bool
     changed
 }
 
-/// Kontrolka segmentowa: jedna z kilku opcji obok siebie. Zwraca `true`, gdy wybór się zmienił.
+/// Segmented control: one of several options side by side. Returns `true` when the choice changed.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
     egui::Frame::new()
@@ -399,7 +399,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         .inner_margin(3.0)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            // Układ wymuszamy od lewej – rodzic bywa „od prawej” i odwróciłby kolejność opcji.
+            // We force a left-to-right layout: the parent may be right-to-left and would reverse the options.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 for (v, label) in options {
                     let selected = *value == *v;
@@ -433,7 +433,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     changed
 }
 
-/// Główny przycisk akcji (wypełniony akcentem). Zwraca odpowiedź do sprawdzenia `.clicked()`.
+/// Main action button (filled with the accent). Returns the response to check `.clicked()`.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     ui.add(
         egui::Button::new(
@@ -446,7 +446,7 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     )
 }
 
-/// „Kapsel” klawisza (np. `Ctrl+O`) – ten sam wygląd na ekranie startowym i w pomocy.
+/// Key "cap" (e.g. `Ctrl+O`): the same look on the start screen and in the help.
 pub fn keycap(ui: &mut Ui, text: &str) {
     egui::Frame::new()
         .fill(RAISED)
@@ -458,7 +458,7 @@ pub fn keycap(ui: &mut Ui, text: &str) {
         });
 }
 
-/// Klikalny „kapsel” klawisza (do przypisywania skrótów); `waiting` = czeka na naciśnięcie klawisza.
+/// Clickable key "cap" (for assigning shortcuts); `waiting` = waits for a key press.
 pub fn key_button(ui: &mut Ui, text: &str, waiting: bool) -> egui::Response {
     let color = if waiting { crate::theme::REC } else { ACCENT };
     let button = egui::Button::new(egui::RichText::new(text).monospace().color(color))
@@ -473,7 +473,7 @@ pub fn key_button(ui: &mut Ui, text: &str, waiting: bool) -> egui::Response {
     ui.add(button)
 }
 
-/// Wskaźnik poziomu sygnału (0–1): poziomy pasek, zielony → czerwony przy przesterowaniu.
+/// Signal level indicator (0–1): a horizontal bar, green → red when overdriven.
 pub fn level_meter(ui: &mut Ui, width: f32, level: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 6.0), Sense::hover());
     let p = ui.painter();
@@ -493,10 +493,10 @@ pub fn level_meter(ui: &mut Ui, width: f32, level: f32) {
     );
 }
 
-/// Kolor sygnalizujący nagrywanie.
+/// The colour that signals recording.
 pub const REC_RED: Color32 = crate::theme::REC;
 
-/// Czas `mm:ss` (lub `h:mm:ss`) z liczby klatek przy 59,7275 Hz.
+/// Time `mm:ss` (or `h:mm:ss`) from the number of frames at 59.7275 Hz.
 pub fn format_clock(frames: u64) -> String {
     let secs = (frames as f64 / 59.7275) as u64;
     if secs >= 3600 {
@@ -506,13 +506,13 @@ pub fn format_clock(frames: u64) -> String {
     }
 }
 
-/// Mieszanie dwóch kolorów (`t` = 0 → `a`, `t` = 1 → `b`).
+/// Mix of two colours (`t` = 0 → `a`, `t` = 1 → `b`).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t.clamp(0.0, 1.0)).round() as u8;
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// Prostokąt z pionowym gradientem (siatka trójkątów, bez zaokrągleń).
+/// Rectangle with a vertical gradient (a triangle mesh, no rounding).
 pub fn gradient_rect(p: &Painter, rect: Rect, top: Color32, bottom: Color32) {
     let mut mesh = epaint::Mesh::default();
     mesh.colored_vertex(rect.left_top(), top);
@@ -524,7 +524,7 @@ pub fn gradient_rect(p: &Painter, rect: Rect, top: Color32, bottom: Color32) {
     p.add(Shape::mesh(mesh));
 }
 
-/// Logo: sześciokątny kryształ kwarcu o sześciu ściankach (od jasnej po ciemną).
+/// Logo: a hexagonal quartz crystal with six faces (from light to dark).
 pub fn paint_logo(p: &Painter, c: Pos2, r: f32) {
     const FACETS: [Color32; 6] = [
         Color32::from_rgb(0x9B, 0xF5, 0xEE),
@@ -550,7 +550,7 @@ pub fn paint_logo(p: &Painter, c: Pos2, r: f32) {
         outline,
         Stroke::new((r * 0.045).max(1.0), Color32::from_white_alpha(120)),
     ));
-    // Odblask na górnej krawędzi.
+    // Highlight on the top edge.
     p.add(Shape::line(
         vec![
             vertex(0) + vec2(r * 0.12, r * 0.18),
@@ -560,7 +560,7 @@ pub fn paint_logo(p: &Painter, c: Pos2, r: f32) {
     ));
 }
 
-/// Miękka poświata (koncentryczne półprzezroczyste koła).
+/// Soft glow (concentric semi-transparent circles).
 pub fn paint_glow(p: &Painter, c: Pos2, radius: f32, color: Color32, strength: u8) {
     const RINGS: u32 = 14;
     for i in (1..=RINGS).rev() {
@@ -574,7 +574,7 @@ pub fn paint_glow(p: &Painter, c: Pos2, radius: f32, color: Color32, strength: u
     }
 }
 
-/// Inicjały tytułu do odznaki: pierwsze litery dwóch pierwszych słów (lub dwie litery jednego).
+/// Initials of the title for the badge: first letters of the first two words (or two letters of a single one).
 pub fn initials(title: &str) -> String {
     let words: Vec<&str> = title
         .split(|c: char| !c.is_alphanumeric())
@@ -593,7 +593,7 @@ pub fn initials(title: &str) -> String {
     }
 }
 
-/// Dwa kolory odznaki wyznaczone deterministycznie z ciągu (kodu gry), żeby ta sama gra zawsze wyglądała tak samo.
+/// Two badge colours derived deterministically from a string (the game code), so that a game always looks the same.
 pub fn badge_colors(seed: &str) -> (Color32, Color32) {
     let mut h: u32 = 0x811C_9DC5;
     for b in seed.bytes() {
@@ -605,7 +605,7 @@ pub fn badge_colors(seed: &str) -> (Color32, Color32) {
     (a, b)
 }
 
-/// Kwadratowa odznaka z inicjałami (okładka zastępcza).
+/// Square badge with initials (a substitute cover).
 pub fn paint_badge(p: &Painter, rect: Rect, seed: &str, text: &str) {
     let (a, b) = badge_colors(seed);
     let r = (rect.height() * 0.22).round();
@@ -633,7 +633,7 @@ pub fn paint_badge(p: &Painter, rect: Rect, seed: &str, text: &str) {
     );
 }
 
-/// Mały wykres przebiegu FPS (ostatnie próbki) w prostokącie `rect`; 100% = pełna wysokość.
+/// Small FPS graph (the last samples) in the rectangle `rect`; 100% = full height.
 pub fn paint_sparkline(p: &Painter, rect: Rect, samples: &[f32], color: Color32) {
     p.rect_filled(rect, 4.0, Color32::from_rgb(0x10, 0x13, 0x1A));
     if samples.len() < 2 {
@@ -653,14 +653,14 @@ pub fn paint_sparkline(p: &Painter, rect: Rect, samples: &[f32], color: Color32)
     p.add(Shape::line(pts, Stroke::new(1.4, color)));
 }
 
-/// Wartość suwaka dla pozycji `x` na torze o lewej krawędzi `left` i szerokości `width`
-/// (zaokrąglona do 5%, ograniczona do `0..=max`).
+/// Slider value for position `x` on a track with left edge `left` and width `width`
+/// (rounded to 5%, limited to `0..=max`).
 pub fn volume_from_x(x: f32, left: f32, width: f32, max: f32) -> f32 {
     let t = ((x - left) / width.max(1.0)).clamp(0.0, 1.0);
     ((t * max / 0.05).round() * 0.05).clamp(0.0, max)
 }
 
-/// Własny suwak głośności z widocznym torem i gałką. Zwraca `true`, gdy wartość się zmieniła.
+/// Our own volume slider with a visible track and knob. Returns `true` when the value changed.
 pub fn volume_bar(ui: &mut Ui, width: f32, value: &mut f32, max: f32, muted: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 22.0), Sense::click_and_drag());
     let mut changed = false;
@@ -724,10 +724,10 @@ mod tests {
 
     #[test]
     fn volume_maps_position_to_stepped_value() {
-        assert_eq!(volume_from_x(0.0, 10.0, 100.0, 1.5), 0.0); // lewo od toru
-        assert_eq!(volume_from_x(500.0, 10.0, 100.0, 1.5), 1.5); // prawo od toru
-        assert!((volume_from_x(60.0, 10.0, 100.0, 1.5) - 0.75).abs() < 1e-5); // środek
-        assert!((volume_from_x(46.0, 10.0, 100.0, 1.5) - 0.55).abs() < 1e-5); // krok 5%
+        assert_eq!(volume_from_x(0.0, 10.0, 100.0, 1.5), 0.0); // left of the track
+        assert_eq!(volume_from_x(500.0, 10.0, 100.0, 1.5), 1.5); // right of the track
+        assert!((volume_from_x(60.0, 10.0, 100.0, 1.5) - 0.75).abs() < 1e-5); // centre
+        assert!((volume_from_x(46.0, 10.0, 100.0, 1.5) - 0.55).abs() < 1e-5); // 5% steps
     }
 
     #[test]
@@ -750,7 +750,7 @@ mod tests {
                 Color32::WHITE,
             );
         });
-        // egui w trybie debug wymaga zużycia zmian tekstur przed zwolnieniem wyniku.
+        // In debug mode egui requires texture changes to be consumed before the output is dropped.
         output.textures_delta.clear();
     }
 

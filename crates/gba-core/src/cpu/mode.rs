@@ -1,6 +1,6 @@
-//! Tryby pracy ARM7TDMI i grupy (banki) rejestrów.
+//! ARM7TDMI operating modes and register groups (banks).
 
-/// Tryb pracy procesora (bity 4..0 CPSR).
+/// Operating mode of the processor (bits 4..0 of CPSR).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Mode {
@@ -14,11 +14,11 @@ pub enum Mode {
 }
 
 impl Mode {
-    /// Dekoduje 5 młodszych bitów PSR. `None` dla nieprawidłowych kodów.
+    /// Decodes the 5 lowest bits of a PSR. `None` for invalid codes.
     ///
-    /// Na prawdziwym sprzęcie zapis nieprawidłowego trybu daje zachowanie
-    /// nieokreślone; rdzeń zamiast tego zignoruje taki zapis (patrz
-    /// `Registers::set_cpsr`) – żaden znany ROM nie polega na tym.
+    /// On real hardware writing an invalid mode gives undefined
+    /// behaviour; the core ignores such a write instead (see
+    /// `Registers::set_cpsr`), and no known ROM relies on it.
     pub const fn from_bits(bits: u32) -> Option<Mode> {
         match bits & 0x1F {
             0x10 => Some(Mode::User),
@@ -36,7 +36,7 @@ impl Mode {
         self as u32
     }
 
-    /// Bank rejestrów R13/R14 (i SPSR), z którego korzysta ten tryb.
+    /// The bank of registers R13/R14 (and SPSR) used by this mode.
     pub const fn bank(self) -> Bank {
         match self {
             Mode::User | Mode::System => Bank::User,
@@ -48,18 +48,18 @@ impl Mode {
         }
     }
 
-    /// Tylko tryby wyjątków mają SPSR; User i System nie.
+    /// Only exception modes have an SPSR; User and System do not.
     pub const fn has_spsr(self) -> bool {
         !matches!(self, Mode::User | Mode::System)
     }
 
-    /// Czy tryb jest uprzywilejowany (może zmieniać bity kontrolne CPSR).
+    /// Whether the mode is privileged (may change the control bits of CPSR).
     pub const fn is_privileged(self) -> bool {
         !matches!(self, Mode::User)
     }
 }
 
-/// Grupa zbankowanych rejestrów. User i System współdzielą jedną grupę.
+/// A group of banked registers. User and System share one group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Bank {

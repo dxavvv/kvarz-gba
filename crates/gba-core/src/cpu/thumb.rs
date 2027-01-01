@@ -1,7 +1,7 @@
-//! Wykonanie instrukcji 16-bitowych (stan Thumb).
+//! Execution of 16-bit instructions (Thumb state).
 //!
-//! W stanie Thumb R15 = A + 4, więc odczyt PC w instrukcjach dostaje
-//! prawidłową wartość bez poprawek.
+//! In Thumb state R15 = A + 4, so reading PC in an instruction gives
+//! the correct value without corrections.
 
 use super::{Cpu, LR, PC, SP, alu, mulflags};
 use crate::bus::Bus;
@@ -89,7 +89,7 @@ impl Cpu {
         }
     }
 
-    /// Flagi NZ (+C) po operacji logicznej/przesunięciu.
+    /// NZ (+C) flags after a logical operation or a shift.
     fn thumb_set_nzc(&mut self, value: u32, carry: bool) {
         let mut p = self.regs.cpsr();
         p.set_n(value >> 31 != 0);
@@ -207,7 +207,7 @@ impl Cpu {
             }
             0xC => self.thumb_logic(rd, a | b),
             0xD => {
-                // MUL: mnożnikiem jest Rd (`a`).
+                // MUL: the multiplier is Rd (`a`).
                 let v = a.wrapping_mul(b);
                 let cycles = Self::mul_cycles(a, true);
                 bus.idle(cycles);
@@ -224,7 +224,7 @@ impl Cpu {
         }
     }
 
-    /// Operacja logiczna Thumb: zapis wyniku + NZ, C bez zmian.
+    /// Thumb logical operation: write the result + NZ, C unchanged.
     fn thumb_logic(&mut self, rd: usize, v: u32) {
         let c = self.regs.cpsr().c();
         self.regs.set(rd, v);
@@ -255,7 +255,7 @@ impl Cpu {
                 }
             }
             _ => {
-                // BX Rs: bit 0 wybiera stan
+                // BX Rs: bit 0 selects the state
                 self.regs.set_thumb(src & 1 != 0);
                 self.write_pc(bus, src);
             }
@@ -353,7 +353,7 @@ impl Cpu {
 
     fn thumb_push_pop<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let load = op & (1 << 11) != 0;
-        let extra = op & (1 << 8) != 0; // LR przy PUSH, PC przy POP
+        let extra = op & (1 << 8) != 0; // LR for PUSH, PC for POP
         let list = op & 0xFF;
         let count = list.count_ones() + extra as u32;
         let sp = self.regs.sp();
@@ -394,7 +394,7 @@ impl Cpu {
         let mut list = op & 0xFF;
         let base = self.regs.get(rb);
 
-        // Pusta lista: transferowane jest R15, a baza rośnie o 0x40.
+        // Empty list: R15 is transferred and the base grows by 0x40.
         let empty = list == 0;
         let count = if empty { 16 } else { list.count_ones() };
         let new_base = base.wrapping_add(count * 4);
@@ -402,7 +402,7 @@ impl Cpu {
 
         if load {
             bus.idle(1);
-            self.regs.set(rb, new_base); // załadowane Rb nadpisze to poniżej
+            self.regs.set(rb, new_base); // the loaded Rb will overwrite this below
             if empty {
                 let v = bus.read32(addr);
                 self.write_pc(bus, v & !1);
@@ -417,7 +417,7 @@ impl Cpu {
             }
         } else {
             if empty {
-                // STMIA z pustą listą zapisuje PC + 2 (A+6)... w praktyce A+6 w Thumb.
+                // STMIA with an empty list stores PC + 2 (A+6)... in practice A+6 in Thumb.
                 bus.write32(addr, self.regs.pc().wrapping_add(2));
                 self.regs.set(rb, new_base);
                 return;
@@ -439,23 +439,23 @@ impl Cpu {
     fn thumb_branch<B: Bus>(&mut self, bus: &mut B, op: u32) {
         match (op >> 11) & 3 {
             0 => {
-                // B (bezwarunkowy)
+                // B (unconditional)
                 let off = (((op & 0x7FF) << 21) as i32 >> 20) as u32;
                 let target = self.regs.pc().wrapping_add(off);
                 self.write_pc(bus, target);
             }
             2 => {
-                // BL, część 1: LR = PC + (offset << 12)
+                // BL, part 1: LR = PC + (offset << 12)
                 let off = (((op & 0x7FF) << 21) as i32 >> 9) as u32;
                 self.regs.set(LR, self.regs.pc().wrapping_add(off));
             }
             3 => {
-                // BL, część 2
+                // BL, part 2
                 let target = self.regs.lr().wrapping_add((op & 0x7FF) << 1);
                 self.regs.set(LR, self.regs.pc().wrapping_sub(2) | 1);
                 self.write_pc(bus, target);
             }
-            _ => self.enter_undefined(bus), // BLX występuje dopiero w ARMv5
+            _ => self.enter_undefined(bus), // BLX appears only in ARMv5
         }
     }
 }
@@ -517,12 +517,12 @@ mod tests {
         prog.resize(16, 0);
         let (cpu, _) = run_thumb(&prog, 3);
         assert_eq!(cpu.regs.get(0), 9);
-        assert_eq!(cpu.regs.lr(), 5); // adres po BL (4) | 1
+        assert_eq!(cpu.regs.lr(), 5); // address after BL (4) | 1
     }
 
     #[test]
     fn ldr_pc_relative_and_store_halfword() {
-        // 0: ldr r0,[pc,#0] -> adres (4 & !3) + 0 = 4 ; 2: strh r0,[r1,#0] ; 4: .word 0x12345678
+        // 0: ldr r0,[pc,#0] -> address (4 & !3) + 0 = 4 ; 2: strh r0,[r1,#0] ; 4: .word 0x12345678
         let prog = [0x4800, 0x8008, 0x5678, 0x1234];
         let (mut cpu, mut bus) = run_thumb(&prog, 0);
         cpu.regs.set(1, 0x100);

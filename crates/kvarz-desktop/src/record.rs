@@ -1,9 +1,9 @@
-//! Nagrywanie rozgrywki do pliku AVI (MJPEG + PCM) w osobnym wątku.
+//! Recording gameplay to an AVI file (MJPEG + PCM) in a separate thread.
 //!
-//! Wątek emulacji tylko przekazuje gotową klatkę i próbki dźwięku tej klatki; skalowanie,
-//! kodowanie JPEG i zapis na dysk robi wątek nagrywania, żeby nie zakłócać tempa gry. Obraz jest
-//! powiększany metodą najbliższego sąsiada o całkowity mnożnik, więc piksele pozostają ostre
-//! także po wrzuceniu nagrania na serwis, który i tak je przeskaluje.
+//! The emulation thread only hands over a finished frame and its sound samples; scaling,
+//! JPEG encoding and writing to disk are done by the recording thread, so as not to disturb the pace of the game.
+//! The picture is enlarged with the nearest-neighbour method by an integer factor, so the pixels stay sharp
+//! even after uploading the recording to a service that rescales it anyway.
 
 use std::collections::VecDeque;
 use std::fs::File;
@@ -20,14 +20,14 @@ use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use crate::avi::{AviParams, AviWriter, MAX_FILE_BYTES};
 use crate::i18n::t;
 
-/// Częstotliwość próbkowania dźwięku w pliku (rdzeń daje 65 536 Hz, co niektóre odtwarzacze znoszą źle).
+/// Sample rate of the sound in the file (the core gives 65,536 Hz, which some players handle badly).
 pub const AUDIO_RATE: u32 = 48_000;
-/// Jakość JPEG (1–100). Przy 4:4:4 i tej wartości pikselart nie ma widocznych artefaktów.
+/// JPEG quality (1–100). With 4:4:4 and this value pixel art has no visible artefacts.
 const JPEG_QUALITY: u8 = 92;
-/// Ile klatek może czekać na zakodowanie, zanim emulacja zostanie spowolniona.
+/// How many frames may wait to be encoded before the emulation is slowed down.
 const QUEUE: usize = 48;
 
-/// Podsumowanie zakończonego nagrania.
+/// Summary of a finished recording.
 #[derive(Clone, Debug)]
 pub struct Summary {
     pub path: PathBuf,
@@ -37,7 +37,7 @@ pub struct Summary {
 }
 
 enum Msg {
-    /// Piksele klatki, dźwięk gry (stereo `f32`) i świeże próbki mikrofonu (mono, `AUDIO_RATE`).
+    /// Pixels of the frame, game sound (stereo `f32`) and fresh microphone samples (mono, `AUDIO_RATE`).
     Frame(Vec<u32>, Vec<f32>, Vec<f32>),
     Stop,
 }
@@ -47,12 +47,12 @@ pub struct Recorder {
     join: Option<JoinHandle<io::Result<Summary>>>,
     frames: Arc<AtomicU64>,
     bytes: Arc<AtomicU64>,
-    /// Ustawiane przez wątek zapisu, gdy plik osiągnął limit rozmiaru albo wystąpił błąd.
+    /// Set by the writing thread when the file has reached the size limit or an error occurred.
     stopped: Arc<AtomicBool>,
 }
 
 impl Recorder {
-    /// Zaczyna nagranie do `path` z powiększeniem obrazu `scale`× (1–6).
+    /// Starts a recording to `path` with the picture enlarged `scale`× (1–6).
     pub fn start(path: &Path, scale: u32) -> io::Result<Self> {
         let scale = scale.clamp(1, 6) as usize;
         if let Some(dir) = path.parent() {
@@ -90,8 +90,8 @@ impl Recorder {
         })
     }
 
-    /// Przekazuje klatkę (piksele 0x00RRGGBB) i dźwięk (stereo `f32`) do nagrania.
-    /// Zwraca `false`, gdy nagrywanie zakończyło się samo (limit rozmiaru, błąd dysku).
+    /// Passes a frame (0x00RRGGBB pixels) and sound (stereo `f32`) to the recording.
+    /// Returns `false` when the recording has ended by itself (size limit, disk error).
     pub fn push(&self, pixels: &[u32], audio: &[f32], mic: &[f32]) -> bool {
         if self.stopped.load(Relaxed) {
             return false;
@@ -104,7 +104,7 @@ impl Recorder {
         }
     }
 
-    /// Liczba zapisanych klatek (do licznika czasu w interfejsie).
+    /// Number of frames written (for the time counter in the interface).
     pub fn frames(&self) -> u64 {
         self.frames.load(Relaxed)
     }
@@ -113,7 +113,7 @@ impl Recorder {
         self.bytes.load(Relaxed)
     }
 
-    /// Kończy nagranie i czeka, aż plik zostanie domknięty.
+    /// Ends the recording and waits until the file is closed.
     pub fn finish(mut self) -> io::Result<Summary> {
         self.join_thread()
     }
@@ -134,7 +134,7 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         if self.join.is_some() {
-            let _ = self.join_thread(); // plik musi zostać domknięty także przy nagłym wyjściu
+            let _ = self.join_thread(); // the file must be closed on a sudden exit too
         }
     }
 }
@@ -179,7 +179,7 @@ fn encode_loop(
         frames.store(avi.video_frames() as u64, Relaxed);
         bytes.store(avi.bytes_written(), Relaxed);
         if avi.bytes_written() >= MAX_FILE_BYTES {
-            break; // limit formatu AVI – domykamy plik i informujemy, że nagranie się skończyło
+            break; // limit of the AVI format: we close the file and report that the recording has ended
         }
     }
     stopped.store(true, Relaxed);
@@ -194,12 +194,12 @@ fn encode_loop(
     })
 }
 
-/// Miksuje mikrofon (mono) z dźwiękiem gry (stereo `i16`).
+/// Mixes the microphone (mono) with the game sound (stereo `i16`).
 ///
-/// Próbki mikrofonu przychodzą porcjami niezależnie od klatek, więc zbieramy małą zaległość
-/// (`PRIME`) zanim zaczniemy ją zużywać – dzięki temu drobne wahania czasu nie robią w nagraniu
-/// przerw. Gdy zaległość się wyczerpie, czekamy na kolejną; gdy urośnie ponad `MAX`, najstarsze
-/// próbki są odrzucane (opóźnienie mikrofonu nie rośnie).
+/// Microphone samples arrive in portions independent of the frames, so we collect a small backlog
+/// (`PRIME`) before we start consuming it; small timing variations therefore do not cause
+/// gaps in the recording. When the backlog runs out we wait for another one; when it grows above `MAX`, the oldest
+/// samples are discarded (the microphone delay does not grow).
 #[derive(Default)]
 pub struct MicMixer {
     buf: VecDeque<f32>,
@@ -207,9 +207,9 @@ pub struct MicMixer {
 }
 
 impl MicMixer {
-    /// 20 ms zaległości przed rozpoczęciem miksowania.
+    /// 20 ms of backlog before mixing begins.
     const PRIME: usize = AUDIO_RATE as usize / 50;
-    /// 150 ms – górna granica opóźnienia.
+    /// 150 ms, the upper limit of the delay.
     const MAX: usize = AUDIO_RATE as usize * 3 / 20;
 
     pub fn feed(&mut self, chunk: &[f32]) {
@@ -220,7 +220,7 @@ impl MicMixer {
         }
     }
 
-    /// Dodaje mikrofon do `pcm` (przeplot L/R); bez zgromadzonych próbek nic nie zmienia.
+    /// Adds the microphone to `pcm` (interleaved L/R); without collected samples it changes nothing.
     pub fn mix(&mut self, pcm: &mut [i16]) {
         if !self.primed {
             if self.buf.len() < Self::PRIME {
@@ -241,7 +241,7 @@ impl MicMixer {
     }
 }
 
-/// Zmiana częstotliwości próbkowania sygnału mono (interpolacja liniowa).
+/// Sample rate conversion of a mono signal (linear interpolation).
 pub struct MonoResampler {
     ratio: f64,
     pos: f64,
@@ -257,7 +257,7 @@ impl MonoResampler {
         }
     }
 
-    /// Przetwarza kolejną porcję i dopisuje wynik do `out`.
+    /// Processes the next portion and appends the result to `out`.
     pub fn process_into(&mut self, input: &[f32], out: &mut Vec<f32>) {
         self.buf.extend_from_slice(input);
         while self.pos + 1.0 < self.buf.len() as f64 {
@@ -272,7 +272,7 @@ impl MonoResampler {
     }
 }
 
-/// Powiększa obraz `w`×`h` (piksele 0x00RRGGBB) `k` razy metodą najbliższego sąsiada i zwraca RGB.
+/// Enlarges a `w`×`h` picture (0x00RRGGBB pixels) `k` times with the nearest-neighbour method and returns RGB.
 pub fn scale_rgb(pixels: &[u32], w: usize, h: usize, k: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(w * h * k * k * 3);
     let mut row = Vec::with_capacity(w * k * 3);
@@ -291,11 +291,11 @@ pub fn scale_rgb(pixels: &[u32], w: usize, h: usize, k: usize) -> Vec<u8> {
     out
 }
 
-/// Zmiana częstotliwości próbkowania z interpolacją liniową (stereo, `f32` → `i16`).
+/// Sample rate conversion with linear interpolation (stereo, `f32` → `i16`).
 pub struct Resampler {
-    /// Ile próbek wejściowych przypada na jedną wyjściową.
+    /// How many input samples there are per output sample.
     ratio: f64,
-    /// Pozycja następnej próbki wyjściowej względem początku `buf`.
+    /// Position of the next output sample relative to the beginning of `buf`.
     pos: f64,
     buf: Vec<[f32; 2]>,
 }
@@ -309,7 +309,7 @@ impl Resampler {
         }
     }
 
-    /// Przetwarza kolejną porcję przeplecionych próbek stereo; zwraca przeplecione `i16`.
+    /// Processes the next portion of interleaved stereo samples; returns interleaved `i16`.
     pub fn process(&mut self, input: &[f32]) -> Vec<i16> {
         self.buf.extend(input.as_chunks::<2>().0.iter().copied());
         let mut out = Vec::with_capacity((input.len() as f64 / self.ratio) as usize + 4);
@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn scaling_repeats_pixels_in_both_axes() {
-        // 2×1: czerwony, niebieski → ×2 daje 4×2 (dwa wiersze po cztery piksele).
+        // 2×1: red, blue → ×2 gives 4×2 (two rows of four pixels).
         let rgb = scale_rgb(&[0xFF0000, 0x0000FF], 2, 1, 2);
         assert_eq!(rgb.len(), 4 * 2 * 3);
         let row = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255];
@@ -351,17 +351,17 @@ mod tests {
         let frames = out.len() / 2;
         assert!(
             (47_990..=48_001).contains(&frames),
-            "po 1 s powinno być ok. 48000 ramek, jest {frames}"
+            "after 1 s there should be about 48000 frames, got {frames}"
         );
         assert!(
             out.iter().all(|&s| (s - 16384).abs() <= 1),
-            "stały sygnał musi pozostać stały"
+            "a constant signal must stay constant"
         );
     }
 
     #[test]
     fn resampler_is_continuous_across_chunks() {
-        // Podział wejścia na porcje nie może zmieniać wyniku ani gubić próbek.
+        // Splitting the input into portions must not change the result or lose samples.
         let input: Vec<f32> = (0..2 * 3000)
             .map(|i| ((i / 2) as f32 * 0.01).sin())
             .collect();
@@ -378,16 +378,16 @@ mod tests {
     fn mic_is_mixed_in_after_priming_and_never_overflows() {
         let mut m = MicMixer::default();
         let mut game = vec![1000i16; 2 * 800];
-        // Za mało próbek mikrofonu (< 20 ms): dźwięk gry bez zmian.
+        // Too few microphone samples (< 20 ms): the game sound is unchanged.
         m.feed(&[0.5; 100]);
         m.mix(&mut game);
         assert!(game.iter().all(|&s| s == 1000));
-        // Po zebraniu zaległości mikrofon jest dodawany do obu kanałów.
+        // Once the backlog is collected, the microphone is added to both channels.
         m.feed(&[0.5; 1000]);
         m.mix(&mut game);
         let add = (0.5f32 * 32767.0) as i16;
         assert_eq!(&game[..2], &[1000 + add, 1000 + add]);
-        // Głośny mikrofon + głośna gra: przycinanie zamiast zawinięcia.
+        // Loud microphone + loud game: clipping instead of wrapping around.
         let mut loud = MicMixer::default();
         loud.feed(&[1.0; 2000]);
         let mut pcm = vec![30000i16; 8];
@@ -400,18 +400,18 @@ mod tests {
         let mut m = MicMixer::default();
         m.feed(&[0.2; MicMixer::PRIME]);
         let mut pcm = vec![0i16; 2 * (MicMixer::PRIME + 50)];
-        m.mix(&mut pcm); // zużywa wszystko i zostawia ciszę na końcu
+        m.mix(&mut pcm); // consumes everything and leaves silence at the end
         assert!(pcm[..2 * MicMixer::PRIME].iter().all(|&s| s != 0));
         assert!(
             pcm[2 * MicMixer::PRIME..].iter().all(|&s| s == 0),
-            "brak próbek = cisza, nie powtarzanie"
+            "no samples = silence, no repetition"
         );
-        // Po wyczerpaniu czekamy na nową zaległość (nie miksujemy po kilka próbek).
+        // After running out we wait for a new backlog (we do not mix a few samples at a time).
         m.feed(&[0.2; 10]);
         let mut again = vec![0i16; 4];
         m.mix(&mut again);
         assert_eq!(again, [0, 0, 0, 0]);
-        // Nadmiar jest odrzucany: opóźnienie mikrofonu nie rośnie bez końca.
+        // The excess is discarded: the microphone delay does not grow without end.
         let mut slow = MicMixer::default();
         slow.feed(&vec![0.1; MicMixer::MAX * 3]);
         assert!(slow.buf.len() <= MicMixer::MAX);
@@ -451,16 +451,16 @@ mod tests {
         }
         let s = rec.finish().expect("finish");
         assert_eq!(s.frames, 6);
-        let bytes = std::fs::read(&path).expect("odczyt");
+        let bytes = std::fs::read(&path).expect("could not read the file");
         let _ = std::fs::remove_file(&path);
         assert_eq!(bytes.len() as u64, s.bytes);
         assert_eq!(&bytes[..4], b"RIFF");
         assert!(bytes.windows(4).any(|w| w == b"MJPG"));
-        // Każda klatka to poprawny JPEG (zaczyna się od SOI FF D8, kończy EOI FF D9).
+        // Every frame is a valid JPEG (starts with SOI FF D8, ends with EOI FF D9).
         let first = bytes
             .windows(4)
             .position(|w| w == b"00dc")
-            .expect("fragment wideo")
+            .expect("a video chunk")
             + 8;
         assert_eq!(&bytes[first..first + 2], &[0xFF, 0xD8]);
     }

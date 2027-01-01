@@ -1,4 +1,4 @@
-//! Podgląd stanu po N klatkach: PC, CPSR, IE/IF/IME, sen. `dbg_state rom.gba [klatki]`
+//! Shows the state after N frames: PC, CPSR, IE/IF/IME, sleep. `dbg_state rom.gba [frames]`
 use gba_core::Gba;
 fn main() {
     let mut a = std::env::args().skip(1);

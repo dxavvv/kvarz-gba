@@ -1,4 +1,4 @@
-//! Wykonanie instrukcji 32-bitowych (stan ARM).
+//! Execution of 32-bit instructions (ARM state).
 
 use super::{Cpu, LR, PC, alu, mulflags};
 use crate::bus::Bus;
@@ -14,7 +14,7 @@ impl Cpu {
                 if op & 0x0FFF_FFF0 == 0x012F_FF10 {
                     self.arm_bx(bus, op);
                 } else if op & 0x90 == 0x90 {
-                    // bity 7 i 4 = 1: mnożenia, SWP albo transfer półsłów
+                    // bits 7 and 4 = 1: multiplications, SWP or halfword transfers
                     if op & 0x60 == 0 {
                         if op & 0x0FC0_00F0 == 0x0000_0090 {
                             self.arm_mul(bus, op);
@@ -29,7 +29,7 @@ impl Cpu {
                         self.arm_halfword_transfer(bus, op);
                     }
                 } else if op & 0x0190_0000 == 0x0100_0000 {
-                    // „opcody" TST/TEQ/CMP/CMN bez bitu S = transfer PSR
+                    // "opcodes" TST/TEQ/CMP/CMN without the S bit = PSR transfer
                     if op & 0x0FBF_0FFF == 0x010F_0000 {
                         self.arm_mrs(op);
                     } else if op & 0x0FB0_FFF0 == 0x0120_F000 {
@@ -71,7 +71,7 @@ impl Cpu {
                 }
                 self.write_pc(bus, pc.wrapping_add(offset));
             }
-            0b110 => self.enter_undefined(bus), // koprocesory: brak na GBA
+            0b110 => self.enter_undefined(bus), // coprocessors: none on the GBA
             _ => {
                 if op & (1 << 24) != 0 {
                     self.software_interrupt(bus, ((op >> 16) & 0xFF) as u8);
@@ -97,7 +97,7 @@ impl Cpu {
         let rd = ((op >> 12) & 0xF) as usize;
         let carry_in = self.regs.cpsr().c();
 
-        // Przy shifcie rejestrem PC odczytany jako operand daje A+12, nie A+8.
+        // With a shift by register, PC read as an operand gives A+12, not A+8.
         let mut pc_extra = 0;
         let (op2, shifter_carry) = if op & (1 << 25) != 0 {
             let rot = ((op >> 8) & 0xF) * 2;
@@ -146,9 +146,9 @@ impl Cpu {
         let is_test = (0x8..=0xB).contains(&opcode);
         if set_flags {
             if rd == PC {
-                // MOVS PC, LR itp.: powrót z wyjątku (CPSR := SPSR). Dotyczy też
-                // TST/TEQ/CMP/CMN z Rd=15 ("TSTP" itd.): zmieniają tryb, ale nie
-                // zapisują wyniku i nie opróżniają potoku (jsmolka arm, testy 234–235).
+                // MOVS PC, LR and so on: return from an exception (CPSR := SPSR). Also applies to
+                // TST/TEQ/CMP/CMN with Rd=15 ("TSTP" etc.): they change the mode, but do not
+                // write a result or flush the pipeline (jsmolka arm, tests 234–235).
                 self.regs.restore_cpsr_from_spsr();
             } else {
                 let mut p = self.regs.cpsr();
@@ -184,16 +184,16 @@ impl Cpu {
         let fields = (op >> 16) & 0xF;
         let mut mask = 0;
         if fields & 0x8 != 0 {
-            mask |= 0xF000_0000; // flagi
+            mask |= 0xF000_0000; // flags
         }
         if fields & 0x1 != 0 {
-            mask |= 0x0000_00FF; // bity kontrolne (I, F, T, tryb)
+            mask |= 0x0000_00FF; // control bits (I, F, T, mode)
         }
         if op & (1 << 22) != 0 {
             let cur = self.regs.spsr().bits();
             self.regs.set_spsr((cur & !mask) | (value & mask));
         } else {
-            // Tryb User może zmieniać wyłącznie flagi.
+            // User mode can change only the flags.
             if !self.regs.mode().is_privileged() {
                 mask &= 0xF000_0000;
             }
@@ -202,9 +202,9 @@ impl Cpu {
         }
     }
 
-    // ---- mnożenia ----------------------------------------------------------
+    // ---- multiplications ----------------------------------------------------------
 
-    /// Liczba cykli wewnętrznych mnożenia zależna od „szerokości" mnożnika Rs.
+    /// Number of internal cycles of a multiplication, which depends on the "width" of the multiplier Rs.
     pub(crate) fn mul_cycles(rs: u32, signed: bool) -> u32 {
         let top = |mask: u32| rs & mask == 0 || (signed && rs & mask == mask);
         if top(0xFFFF_FF00) {
@@ -278,7 +278,7 @@ impl Cpu {
         bus.idle(cycles + 1 + accumulate as u32);
     }
 
-    // ---- transfery ---------------------------------------------------------
+    // ---- transfers ---------------------------------------------------------
 
     fn arm_swp<B: Bus>(&mut self, bus: &mut B, op: u32) {
         let addr = self.regs.get(((op >> 16) & 0xF) as usize);
@@ -326,7 +326,7 @@ impl Cpu {
             base.wrapping_sub(offset)
         };
         let addr = if pre { offset_addr } else { base };
-        // Post-indexing zawsze zapisuje z powrotem (bit W oznacza wtedy „T").
+        // Post-indexing always writes back (the W bit then means "T").
         let do_writeback = writeback || !pre;
 
         if load {
@@ -339,7 +339,7 @@ impl Cpu {
             if do_writeback {
                 self.regs.set(rn, offset_addr);
             }
-            // Załadowana wartość wygrywa z write-backiem, gdy Rd == Rn.
+            // The loaded value wins over write-back when Rd == Rn.
             if rd == PC {
                 self.write_pc(bus, value);
             } else {
@@ -348,7 +348,7 @@ impl Cpu {
         } else {
             let mut value = self.regs.get(rd);
             if rd == PC {
-                value = value.wrapping_add(4); // STR PC zapisuje A+12
+                value = value.wrapping_add(4); // STR PC stores A+12
             }
             if byte {
                 bus.write8(addr, value as u8);
@@ -372,7 +372,7 @@ impl Cpu {
         let kind = (op >> 5) & 3; // 1 = H, 2 = SB, 3 = SH
 
         if !load && kind != 1 {
-            // LDRD/STRD pojawiły się dopiero w ARMv5TE
+            // LDRD/STRD appeared only in ARMv5TE
             self.enter_undefined(bus);
             return;
         }
@@ -427,7 +427,7 @@ impl Cpu {
         let rn = ((op >> 16) & 0xF) as usize;
         let mut list = op & 0xFFFF;
 
-        // Pusta lista: sprzęt transferuje tylko R15, a baza zmienia się o 0x40.
+        // Empty list: hardware transfers only R15, and the base changes by 0x40.
         let count = if list == 0 { 16 } else { list.count_ones() };
         if list == 0 {
             list = 1 << 15;
@@ -446,12 +446,12 @@ impl Cpu {
         };
         let mut addr = start & !3;
         let has_pc = list & (1 << 15) != 0;
-        // S bez R15 na liście LDM, oraz każde STM z S, używają rejestrów trybu User.
+        // S without R15 in the LDM list, and every STM with S, use the User mode registers.
         let user_bank = s_bit && !(load && has_pc);
 
         if load {
             if writeback {
-                self.regs.set(rn, new_base); // załadowane Rn nadpisze to później
+                self.regs.set(rn, new_base); // the loaded Rn will overwrite this later
             }
             bus.idle(1);
             for r in 0..16usize {
@@ -486,8 +486,8 @@ impl Cpu {
                 };
                 bus.write32(addr, value);
                 addr = addr.wrapping_add(4);
-                // Zapis bazy następuje po pierwszym transferze: jeśli Rn jest
-                // pierwszy na liście, zapisuje się stara wartość, w przeciwnym razie nowa.
+                // The base is written after the first transfer: if Rn is
+                // first in the list, the old value is stored, otherwise the new one.
                 if first && writeback {
                     self.regs.set(rn, new_base);
                 }
@@ -543,7 +543,7 @@ mod tests {
         use crate::bus::Bus;
         assert_eq!(bus.read32(0x104), 0xAB);
         assert_eq!(cpu.regs.get(0), 0x104);
-        // niewyrównany LDR: 0x000000AB rotowane o 8 w prawo
+        // unaligned LDR: 0x000000AB rotated right by 8
         assert_eq!(cpu.regs.get(2), 0xAB00_0000);
     }
 

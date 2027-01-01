@@ -1,16 +1,16 @@
-//! Windows: `kvarz` jest programem konsolowym (żeby `--help`, `--headless` i logi działały w
-//! terminalu), ale po dwukliku nie powinien zostawiać pustego okna konsoli. Windows 11 24H2+
-//! załatwia to manifest (`build.rs`); tu obsługujemy starsze systemy.
+//! Windows: `kvarz` is a console program (so that `--help`, `--headless` and logs work in a
+//! terminal), but after a double click it should not leave an empty console window. On Windows 11 24H2+
+//! the manifest (`build.rs`) takes care of it; here we handle older systems.
 
-/// Znacznik procesu uruchomionego już bez konsoli.
+/// Marker of a process already started without a console.
 #[cfg(windows)]
 const MARK: &str = "KVARZ_DETACHED";
 
-/// Jeśli konsola należy tylko do nas (start z Eksploratora), uruchamia program drugi raz bez niej
-/// i zwraca `true` – bieżący proces ma się wtedy zakończyć, a system zamknie jego okno.
+/// If the console belongs only to us (started from Explorer), runs the program again without it
+/// and returns `true`: the current process should then end, and the system closes its window.
 ///
-/// Celowo nie używamy `FreeConsole`: zwolnione uchwyty stdout/stderr mogłyby zostać przydzielone
-/// innemu plikowi, np. zapisowi gry, i komunikaty trafiałyby do niego.
+/// We deliberately do not use `FreeConsole`: the released stdout/stderr handles could be assigned
+/// to another file, e.g. a game save, and messages would end up in it.
 #[cfg(windows)]
 pub fn relaunch_without_console() -> bool {
     use std::os::windows::process::CommandExt;
@@ -22,7 +22,7 @@ pub fn relaunch_without_console() -> bool {
     if std::env::var_os(MARK).is_some() {
         return false;
     }
-    // Biblioteka zwraca listę dopełnioną zerami, więc liczymy tylko prawdziwe identyfikatory.
+    // The library returns a list padded with zeros, so we count only the real identifiers.
     let private = WinConsole::get_process_list()
         .is_ok_and(|ids| ids.iter().filter(|&&id| id != 0).count() == 1);
     if !private {

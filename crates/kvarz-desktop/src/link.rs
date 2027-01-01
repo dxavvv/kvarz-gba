@@ -1,11 +1,11 @@
-//! Kabel połączeniowy po TCP: dwie instancje Kvarz w lockstepie (jedna klatka = jedna wymiana).
+//! Link cable over TCP: two Kvarz instances in lockstep (one frame = one exchange).
 //!
-//! Rdzeń ([`gba_core::link`]) nie zna sieci – tu są pakiety, gniazdo i logika „kto komu co
-//! dostarcza”. Wymiana dzieje się na granicy klatek, więc odpowiedź slave’a dociera po ok. jednej
-//! klatce (16,7 ms) – inaczej niż na sprzęcie (~1 ms). Gry z luźnymi limitami czasu (większość
-//! trybów wieloosobowych) to znoszą, te z ostrym taktowaniem mogą się nie połączyć.
-//! Protokół jest zaprojektowany jako niezaufany: pakiety mają stały rozmiar 16 bajtów i są
-//! walidowane (magia, wersja, tryb).
+//! The core ([`gba_core::link`]) does not know about networks; here are the packets, the socket and the logic
+//! of who delivers what to whom. The exchange happens on a frame boundary, so the slave's answer arrives after
+//! about one frame (16.7 ms), unlike on hardware (~1 ms). Games with loose time limits (most
+//! multiplayer modes) tolerate this; those with strict timing may fail to connect.
+//! The protocol is designed as untrusted: packets have a fixed size of 16 bytes and are
+//! validated (magic, version, mode).
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
@@ -18,20 +18,20 @@ use gba_core::link::{LinkMode, LinkModeArmed, LinkSnapshot, LinkTransfer};
 use gba_core::sysbus::SysBus;
 
 pub const DEFAULT_PORT: u16 = 5555;
-/// Jak długo czekamy na pakiet partnera, zanim uznamy łącze za zerwane (pauza u drugiej strony
-/// też je zrywa).
+/// How long we wait for the partner's packet before we consider the link broken (a pause on the other side
+/// breaks it too).
 const TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAGIC: u16 = 0x4B4C; // "LK"
 const VERSION: u8 = 1;
 const PACKET_LEN: usize = 16;
 
-/// Pakiet wymieniany co klatkę.
+/// The packet exchanged every frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Packet {
-    /// Transfer rozpoczęty w tej klatce.
+    /// The transfer started in this frame.
     pub started: Option<LinkTransfer>,
-    /// Stan rejestrów danych (odpowiedź dla mastera).
+    /// State of the data registers (the response for the master).
     pub snap: LinkSnapshot,
 }
 
@@ -82,7 +82,7 @@ impl Packet {
     }
 }
 
-/// Zbiera to, co ta konsola ma do powiedzenia po zakończonej klatce.
+/// Collects what this console has to say after a finished frame.
 pub fn collect(bus: &mut SysBus) -> Packet {
     let started = bus.link_take_started();
     Packet {
@@ -91,8 +91,8 @@ pub fn collect(bus: &mut SysBus) -> Packet {
     }
 }
 
-/// Stosuje pakiet partnera: kończy własny transfer odpowiedzią i/lub dostarcza transfer partnera.
-/// Przy jednoczesnym starcie wygrywa host; transfer klienta kończy się „samymi jedynkami”.
+/// Applies the partner's packet: completes our own transfer with the response and/or delivers the partner's.
+/// On a simultaneous start the host wins; the client's transfer ends with all ones.
 pub fn resolve(bus: &mut SysBus, mine: Option<LinkTransfer>, peer: &Packet, is_host: bool) {
     let both = mine.is_some() && peer.started.is_some();
     if let Some(t) = mine {
@@ -110,7 +110,7 @@ pub fn resolve(bus: &mut SysBus, mine: Option<LinkTransfer>, peer: &Packet, is_h
     }
 }
 
-/// Otwarte połączenie z drugą konsolą.
+/// An open connection with the other console.
 pub struct Link {
     stream: TcpStream,
     pub is_host: bool,
@@ -130,7 +130,7 @@ impl Link {
         })
     }
 
-    /// Wysyła nasz pakiet i czeka na pakiet partnera.
+    /// Sends our packet and waits for the partner's.
     pub fn exchange(&mut self, out: &Packet) -> io::Result<Packet> {
         self.stream.write_all(&out.encode())?;
         let mut buf = [0u8; PACKET_LEN];
@@ -140,11 +140,11 @@ impl Link {
     }
 }
 
-/// Oczekujące połączenie (host czeka na gościa albo klient się łączy) – wynik trafia przez kanał.
+/// A pending connection (the host waits for a guest or the client connects); the result comes through a channel.
 pub struct Pending {
     pub result: Receiver<io::Result<Link>>,
     cancel: Arc<AtomicBool>,
-    /// Port, na którym host nasłuchuje (0 dla klienta).
+    /// The port on which the host listens (0 for a client).
     pub port: u16,
 }
 
@@ -160,7 +160,7 @@ impl Drop for Pending {
     }
 }
 
-/// Zaczyna nasłuchiwanie na `port` (0 = dowolny wolny). Błąd bindowania wraca od razu.
+/// Starts listening on `port` (0 = any free one). A bind error is returned at once.
 pub fn host(port: u16) -> io::Result<Pending> {
     let listener = TcpListener::bind(("0.0.0.0", port))?;
     listener.set_nonblocking(true)?;
@@ -174,7 +174,7 @@ pub fn host(port: u16) -> io::Result<Pending> {
             while !flag.load(Relaxed) {
                 match listener.accept() {
                     Ok((stream, _)) => {
-                        // Gniazdo z nasłuchu może odziedziczyć tryb nieblokujący.
+                        // The socket from the listener may inherit non-blocking mode.
                         let _ = stream.set_nonblocking(false);
                         let _ = tx.send(Link::new(stream, true));
                         return;
@@ -196,7 +196,7 @@ pub fn host(port: u16) -> io::Result<Pending> {
     })
 }
 
-/// Łączy się z hostem pod `addr` (`adres:port`; bez portu używany jest [`DEFAULT_PORT`]).
+/// Connects to a host at `addr` (`address:port`; without a port [`DEFAULT_PORT`] is used).
 pub fn join(addr: &str) -> Pending {
     let target = normalize_addr(addr);
     let cancel = Arc::new(AtomicBool::new(false));
@@ -235,7 +235,7 @@ fn connect(target: &str, cancel: &AtomicBool) -> io::Result<Link> {
     Err(last)
 }
 
-/// Dopisuje domyślny port, jeśli użytkownik podał sam adres.
+/// Adds the default port if the user gave only an address.
 pub fn normalize_addr(s: &str) -> String {
     let s = s.trim();
     let has_port = s.rsplit_once(':').is_some_and(|(host, p)| {
@@ -311,7 +311,7 @@ mod tests {
             .unwrap();
         assert!(a.is_host && !b.is_host);
 
-        // Dwie prawdziwe magistrale: master (host) wysyła 32 bity, klient jest uzbrojony.
+        // Two real buses: the master (host) sends 32 bits, the client is armed.
         let mut ma = SysBus::new(vec![0; 4], vec![]);
         let mut mb = SysBus::new(vec![0; 4], vec![]);
         ma.link_enable(true);
@@ -355,19 +355,19 @@ mod tests {
         assert_eq!(
             c.read16(0x0400_0120),
             0x1111,
-            "klient dostaje transfer hosta"
+            "the client gets the host's transfer"
         );
     }
 
-    // ---- test od końca do końca: dwa prawdziwe rdzenie z programami ARM ----------------------
+    // ---- end-to-end test: two real cores with ARM programs ----------------------------------
 
-    /// Mały program ARM, który konfiguruje port szeregowy i zapisuje wynik w IWRAM (0x0300_0000).
-    /// `wide` = dane przez SIODATA32 (Normal 32), inaczej przez SIOMULTI_SEND (Multi);
-    /// `wait` = po starcie czeka na koniec transferu i zapisuje odebrane słowo.
+    /// A small ARM program that sets up the serial port and stores the result in IWRAM (0x0300_0000).
+    /// `wide` = data through SIODATA32 (Normal 32), otherwise through SIOMULTI_SEND (Multi);
+    /// `wait` = after the start waits for the end of the transfer and stores the received word.
     fn link_program(data: u32, mode: u16, start: u16, wide: bool, wait: bool) -> Vec<u8> {
         let mut code: Vec<u32> = vec![0xE3A0_0301, 0xE280_0C01]; // r0 = 0x0400_0100
         let mut pool: Vec<u32> = Vec::new();
-        let mut lits: Vec<(usize, usize)> = Vec::new(); // (indeks rozkazu, indeks w puli)
+        let mut lits: Vec<(usize, usize)> = Vec::new(); // (instruction index, index in the pool)
         let mut ldr_lit = |code: &mut Vec<u32>, rd: u32, v: u32| {
             pool.push(v);
             lits.push((code.len(), pool.len() - 1));
@@ -397,7 +397,7 @@ mod tests {
         code.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 
-    /// Jedna strona kabla: uruchamia rdzeń przez kilka klatek, wymieniając pakiety z drugą stroną.
+    /// One side of the cable: runs the core for a few frames, exchanging packets with the other side.
     fn run_console(rom: Vec<u8>, mut link: Link, frames: u32) -> gba_core::Gba {
         let mut gba = gba_core::Gba::new(rom, None, true);
         gba.bus.link_enable(true);
@@ -405,7 +405,7 @@ mod tests {
         for _ in 0..frames {
             gba.run_frame();
             let out = collect(&mut gba.bus);
-            let peer = link.exchange(&out).expect("wymiana pakietów");
+            let peer = link.exchange(&out).expect("packet exchange");
             resolve(&mut gba.bus, out.started, &peer, link.is_host);
         }
         gba
@@ -430,7 +430,7 @@ mod tests {
     #[test]
     fn two_running_games_swap_normal32_words() {
         let (a, b) = connected_pair();
-        // Host = master (zegar wewnętrzny, bit 0), klient = uzbrojony slave.
+        // Host = master (internal clock, bit 0), client = armed slave.
         let master = link_program(0xAAAA_BBBB, 0x1000, 0x1000 | 0x80 | 1, true, true);
         let slave = link_program(0x1111_2222, 0x1000, 0x1000 | 0x80, true, true);
         let t = std::thread::spawn(move || run_console(slave, b, 6));
@@ -439,12 +439,12 @@ mod tests {
         assert_eq!(
             ga.bus.read32(0x0300_0000),
             0x1111_2222,
-            "master dostał słowo slave'a"
+            "the master got the slave's word"
         );
         assert_eq!(
             gb.bus.read32(0x0300_0000),
             0xAAAA_BBBB,
-            "slave dostał słowo mastera"
+            "the slave got the master's word"
         );
     }
 
@@ -456,9 +456,9 @@ mod tests {
         let t = std::thread::spawn(move || run_console(child, b, 6));
         let mut ga = run_console(parent, a, 6);
         let mut gb = t.join().unwrap();
-        // Rodzic: SIOMULTI1 (odpowiedź dziecka) trafia do IWRAM.
+        // Parent: SIOMULTI1 (the child's response) goes to IWRAM.
         assert_eq!(ga.bus.read32(0x0300_0000), 0xBEEF);
-        // Dziecko widzi te same dwa sloty i swój numer gracza = 1.
+        // The child sees the same two slots and its player number = 1.
         assert_eq!(gb.bus.read16(0x0400_0120), 0xCAFE);
         assert_eq!(gb.bus.read16(0x0400_0122), 0xBEEF);
         assert_eq!((gb.bus.read16(0x0400_0128) >> 4) & 3, 1);
@@ -468,7 +468,7 @@ mod tests {
     fn cancelled_host_stops_listening() {
         let p = host(0).unwrap();
         p.cancel();
-        // Po anulowaniu wątek kończy się i kanał się zamyka (bez połączenia).
+        // After cancelling, the thread ends and the channel closes (without a connection).
         assert!(p.result.recv_timeout(Duration::from_secs(2)).is_err());
     }
 }

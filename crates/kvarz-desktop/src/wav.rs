@@ -1,19 +1,19 @@
-//! Zapis dźwięku do pliku WAV (PCM 16 bit, stereo) – do testów i nagrań w trybie headless.
+//! Writing sound to a WAV file (16-bit PCM, stereo), for tests and recordings in headless mode.
 
-/// Koduje próbki stereo `f32` (przeplot L/R) jako plik WAV.
+/// Encodes stereo `f32` samples (interleaved L/R) as a WAV file.
 pub fn encode(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + data_len as usize);
     out.extend_from_slice(b"RIFF");
     out.extend_from_slice(&(36 + data_len).to_le_bytes());
     out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes()); // rozmiar bloku fmt
+    out.extend_from_slice(&16u32.to_le_bytes()); // size of the fmt block
     out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&2u16.to_le_bytes()); // kanały
+    out.extend_from_slice(&2u16.to_le_bytes()); // channels
     out.extend_from_slice(&sample_rate.to_le_bytes());
-    out.extend_from_slice(&(sample_rate * 4).to_le_bytes()); // bajty na sekundę
-    out.extend_from_slice(&4u16.to_le_bytes()); // bajty na ramkę
-    out.extend_from_slice(&16u16.to_le_bytes()); // bity na próbkę
+    out.extend_from_slice(&(sample_rate * 4).to_le_bytes()); // bytes per second
+    out.extend_from_slice(&4u16.to_le_bytes()); // bytes per frame
+    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for &s in samples {
@@ -22,7 +22,7 @@ pub fn encode(samples: &[f32], sample_rate: u32) -> Vec<u8> {
     out
 }
 
-/// Prosta statystyka do raportu: (liczba ramek, szczyt, RMS).
+/// Simple statistics for the report: (number of frames, peak, RMS).
 pub fn stats(samples: &[f32]) -> (usize, f32, f32) {
     let peak = samples.iter().fold(0.0f32, |m, s| m.max(s.abs()));
     let rms = (samples.iter().map(|s| s * s).sum::<f32>() / samples.len().max(1) as f32).sqrt();

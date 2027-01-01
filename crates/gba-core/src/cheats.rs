@@ -1,38 +1,38 @@
-//! Kody oszustw w dwóch formatach, rozpoznawanych po długości linii.
+//! Cheat codes in two formats, told apart by the length of the line.
 //!
-//! **GameShark / Action Replay**: dwa słowa 8+8 cyfr, zaszyfrowane (tak się je zwykle publikuje,
-//! patrz [`devices`]) albo już odszyfrowane, np. `02000100 0000FF00`. W odszyfrowanych
-//! najstarsza cyfra pierwszego słowa wybiera typ, reszta to adres:
+//! **GameShark / Action Replay**: two words of 8+8 digits, encrypted (the way they are usually published,
+//! see [`devices`]) or already decrypted, e.g. `02000100 0000FF00`. In decrypted codes
+//! the top digit of the first word selects the type and the rest is the address:
 //!
-//! | Typ | Działanie                        |
-//! |-----|----------------------------------|
-//! | `0` | zapisz 8 bitów (`000000VV`)      |
-//! | `1` | zapisz 16 bitów (`0000VVVV`)     |
-//! | `2` | zapisz 32 bity (`VVVVVVVV`)      |
+//! | Type | Action                          |
+//! |------|---------------------------------|
+//! | `0`  | write 8 bits (`000000VV`)       |
+//! | `1`  | write 16 bits (`0000VVVV`)      |
+//! | `2`  | write 32 bits (`VVVVVVVV`)      |
 //!
-//! **CodeBreaker** nieszyfrowane: 8+4 cyfry, np. `82025840 0044` (opis formatu: GBATEK,
-//! „GBA Cheat Codes – Codebreaker/Xploder”). Pierwsza cyfra to typ:
+//! **CodeBreaker**, unencrypted: 8+4 digits, e.g. `82025840 0044` (format described in GBATEK,
+//! "GBA Cheat Codes – Codebreaker/Xploder"). The first digit is the type:
 //!
-//! | Typ | Działanie                                                          |
-//! |-----|--------------------------------------------------------------------|
-//! | `0`, `1` | kody uruchamiające urządzenie (ID gry, hook) – pomijane       |
-//! | `2`, `6`, `E` | 16 bitów: OR, AND, dodawanie                              |
-//! | `3`, `8` | zapisz 8 / 16 bitów                                           |
-//! | `4` | seria zapisów; druga linia `IIIICCCC SSSS`: krok wartości, ile, krok adresu |
-//! | `7`, `A`, `B`, `C`, `F` | warunek dla następnego kodu: =, ≠, >, <, AND ≠ 0       |
-//! | `D` | warunek: wciśnięte wszystkie podane przyciski (`D0000020`)          |
+//! | Type | Action                                                            |
+//! |------|-------------------------------------------------------------------|
+//! | `0`, `1` | codes that start the device (game ID, hook); skipped          |
+//! | `2`, `6`, `E` | 16 bits: OR, AND, addition                               |
+//! | `3`, `8` | write 8 / 16 bits                                             |
+//! | `4` | series of writes; second line `IIIICCCC SSSS`: value step, count, address step |
+//! | `7`, `A`, `B`, `C`, `F` | condition for the next code: =, ≠, >, <, AND ≠ 0  |
+//! | `D` | condition: all the given buttons are pressed (`D0000020`)          |
 //!
-//! Typ `5` (lista bajtów) i szyfrowanie (`9`) nie są obsługiwane – zgłaszamy to błędem.
+//! Type `5` (a list of bytes) and encryption (`9`) are not supported and are reported as an error.
 //!
-//! Kody są „zamrażane": wykonujemy je co klatkę, więc gra nie zdąży zmienić wartości na dłużej.
-//! Pliki tekstowe: jeden kod na linię, komentarze po `#`, `;` lub `//`; separatory (spacja,
-//! myślnik) są dowolne.
+//! Codes are "frozen": we run them every frame, so the game cannot change the value for long.
+//! Text files: one code per line, comments after `#`, `;` or `//`; any separators (space,
+//! hyphen) are accepted.
 
 use crate::bus::Bus;
 
 mod devices;
 
-/// Rejestr przycisków (bit skasowany = wciśnięty).
+/// Button register (bit cleared = pressed).
 const KEYINPUT: u32 = 0x0400_0130;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +64,7 @@ impl Width {
     }
 }
 
-/// Co zrobić z komórką pamięci.
+/// What to do with a memory cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     Write,
@@ -77,25 +77,25 @@ pub enum Op {
 pub enum Test {
     Equal,
     NotEqual,
-    /// Porównania ze znakiem.
+    /// Signed comparisons.
     Greater,
     Less,
-    /// Porównania bez znaku.
+    /// Unsigned comparisons.
     Above,
     Below,
-    /// `pamięć AND wartość` jest niezerowe / zerowe.
+    /// `memory AND value` is non-zero / zero.
     AnySet,
     NoneSet,
 }
 
-/// Warunek na komórkę pamięci.
+/// Condition on a memory cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Condition {
     pub addr: u32,
     pub value: u32,
     pub width: Width,
     pub test: Test,
-    /// Gałąź `ELSE`: warunek odwrócony.
+    /// `ELSE` branch: the condition is inverted.
     pub negate: bool,
 }
 
@@ -134,18 +134,18 @@ pub struct Cheat {
     pub value: u32,
     pub width: Width,
     pub op: Op,
-    /// Zapis przez wskaźnik: `addr` trzyma adres, do którego dodajemy to przesunięcie.
+    /// Write through a pointer: `addr` holds the address to which we add this offset.
     pub indirect: Option<u32>,
-    /// Ile komórek obejmuje kod (zwykle 1, więcej w seriach) i jak rosną.
+    /// How many cells the code covers (usually 1, more in series) and how they grow.
     pub count: u32,
     pub addr_step: u32,
     pub value_step: u32,
-    /// Kod działa tylko, gdy wszystkie są spełnione.
+    /// The code works only when all of them hold.
     pub conditions: Vec<Condition>,
 }
 
-/// Adres z kodu: pozwalamy tylko na RAM, I/O, paletę, VRAM i OAM – zapis do ROM-u i BIOS-u
-/// nic by nie dał.
+/// Address from a code: only RAM, I/O, palette, VRAM and OAM are allowed; writing to ROM or BIOS
+/// would achieve nothing.
 fn checked_address(first: u32) -> Result<u32, String> {
     let addr = first & 0x0FFF_FFFF;
     if matches!(addr >> 24, 2..=7) {
@@ -156,7 +156,7 @@ fn checked_address(first: u32) -> Result<u32, String> {
 }
 
 impl Cheat {
-    /// Pojedynczy zapis bez warunków.
+    /// A single write without conditions.
     pub fn new(addr: u32, value: u32, width: Width) -> Cheat {
         Cheat {
             addr,
@@ -171,7 +171,7 @@ impl Cheat {
         }
     }
 
-    /// Dekoduje parę słów GameShark / Action Replay (adres z typem, wartość).
+    /// Decodes a pair of GameShark / Action Replay words (address with type, value).
     pub fn decode(first: u32, second: u32) -> Result<Cheat, String> {
         let addr = checked_address(first)?;
         match first >> 28 {
@@ -182,13 +182,13 @@ impl Cheat {
         }
     }
 
-    /// Łatka ROM-u (np. „chodzenie przez ściany”): nie pisze do pamięci co klatkę, tylko
-    /// podmienia półsłowo w kartridżu na czas działania kodów (robi to `Gba::set_cheats`).
+    /// ROM patch (e.g. "walk through walls"): it does not write to memory every frame, but
+    /// replaces a halfword in the cartridge while the codes are active (done by `Gba::set_cheats`).
     pub fn is_rom_patch(&self) -> bool {
         self.addr >> 24 >= 8
     }
 
-    /// Wykonuje kod (jeśli spełnione są jego warunki).
+    /// Runs the code (if its conditions hold).
     pub fn apply<B: Bus>(&self, bus: &mut B) {
         if self.is_rom_patch() || !self.conditions.iter().all(|c| c.holds(bus)) {
             return;
@@ -196,7 +196,7 @@ impl Cheat {
         let (mut addr, mut value) = (self.addr, self.value);
         if let Some(offset) = self.indirect {
             addr = bus.read32(addr & !3).wrapping_add(offset);
-            // Wskaźnik bywa pusty (np. na ekranie tytułowym) – wtedy nie piszemy nigdzie.
+            // The pointer is sometimes null (e.g. on the title screen); we then write nowhere.
             if !matches!(addr >> 24, 2..=7) {
                 return;
             }
@@ -221,8 +221,8 @@ impl Cheat {
         }
     }
 
-    /// Koniec serii też musi leżeć w dozwolonej pamięci – inaczej literówka w kroku albo liczniku
-    /// mogłaby np. nadpisać zapis gry.
+    /// The end of a series must lie in permitted memory too, otherwise a typo in the step or the count
+    /// could, for example, overwrite the game's save.
     fn check_range(&self) -> Result<(), String> {
         let steps = u64::from(self.count.saturating_sub(1));
         let end = u64::from(self.addr) + steps * u64::from(self.addr_step);
@@ -232,7 +232,7 @@ impl Cheat {
         Ok(())
     }
 
-    /// Nowa zawartość komórki; starą czytamy tylko wtedy, gdy jest potrzebna.
+    /// New contents of the cell; the old value is read only when it is needed.
     fn combine(&self, value: u32, old: impl FnOnce() -> u32) -> u32 {
         match self.op {
             Op::Write => value,
@@ -243,32 +243,32 @@ impl Cheat {
     }
 }
 
-/// Stan parsera: niektóre kody zajmują kilka linii, a warunki obejmują następne.
+/// Parser state: some codes take several lines, and conditions cover the codes that follow.
 #[derive(Default)]
 struct Parser {
     cheats: Vec<Cheat>,
-    /// Warunki obowiązujące kolejne kody.
+    /// Conditions that apply to the codes that follow.
     guards: Vec<Guard>,
-    /// Kod czekający na drugą linię, i numer pierwszej.
+    /// A code waiting for its second line, and the number of the first.
     pending: Option<(Pending, usize)>,
 }
 
 struct Guard {
     condition: Condition,
-    /// Ile kodów jeszcze obejmuje; `None` – do `ENDIF` albo końca listy.
+    /// How many more codes it covers; `None`: until `ENDIF` or the end of the list.
     left: Option<u32>,
     used: bool,
     line: usize,
 }
 
 enum Pending {
-    /// Seria CodeBreakera (typ 4).
+    /// CodeBreaker series (type 4).
     Series(Cheat),
     /// Seria Action Replay.
     Slide { addr: u32, width: Width },
-    /// Łatka ROM-u Action Replay: wartość jest w drugiej linii.
+    /// Action Replay ROM patch: the value is in the second line.
     RomPatch { addr: u32 },
-    /// Druga linia kodu, którego nie wykonujemy.
+    /// The second line of a code that we do not run.
     Skip,
 }
 
@@ -283,8 +283,8 @@ impl Parser {
         self.cheats.push(cheat);
     }
 
-    /// Łatka ROM-u pod adresem `0x08000000 + index * 2`. Działa cały czas, więc nie da się jej
-    /// objąć warunkiem.
+    /// ROM patch at address `0x08000000 + index * 2`. It is always active, so no condition can
+    /// cover it.
     fn rom_patch(&mut self, index: u32, value: u32) -> Result<(), String> {
         if !self.guards.is_empty() {
             return Err("conditional ROM patches aren't supported".into());
@@ -294,7 +294,7 @@ impl Parser {
         Ok(())
     }
 
-    /// Jedna linia: `digits` to 16 (GameShark) albo 12 (CodeBreaker) cyfr szesnastkowych.
+    /// One line: `digits` is 16 (GameShark) or 12 (CodeBreaker) hexadecimal digits.
     fn line(&mut self, number: usize, digits: &str) -> Result<(), String> {
         let hex = |s: &str| u32::from_str_radix(s, 16).map_err(|e| e.to_string());
         let (first, second) = (hex(&digits[..8])?, hex(&digits[8..])?);
@@ -400,9 +400,9 @@ impl Parser {
     }
 }
 
-/// Parsuje tekst z kodami. Błąd zawiera numer linii.
+/// Parses text with codes. The error contains the line number.
 pub fn parse(text: &str) -> Result<Vec<Cheat>, String> {
-    // Notatnik potrafi zapisać plik ze znacznikiem BOM na początku.
+    // Notepad may save the file with a BOM at the beginning.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut parser = Parser::default();
     for (n, line) in text.lines().enumerate() {
@@ -434,7 +434,7 @@ mod tests {
     use super::*;
     use crate::bus::FlatBus;
 
-    /// Pamięć testowa: `FlatBus` maskuje adresy, więc kody z RAM-u trafiają w niski obszar.
+    /// Test memory: `FlatBus` masks addresses, so RAM codes land in the low area.
     fn run(text: &str, bus: &mut FlatBus) {
         for cheat in parse(text).unwrap() {
             cheat.apply(bus);
@@ -444,7 +444,7 @@ mod tests {
     #[test]
     fn parses_all_widths_with_comments_and_separators() {
         let text =
-            "# życia\n02000100 000000FF\n12000102-0000BEEF ; hp\n\n22000104 DEADBEEF // word\n";
+            "# lives\n02000100 000000FF\n12000102-0000BEEF ; hp\n\n22000104 DEADBEEF // word\n";
         let c = parse(text).unwrap();
         assert_eq!(
             c,
@@ -511,7 +511,7 @@ mod tests {
     fn code_breaker_writes_and_skips_enable_codes() {
         let mut bus = FlatBus::new(0x1000);
         let text = "000014D1 000A\n10044EC8 0007\n32000100 00AB\n82000102 1234\n";
-        assert_eq!(parse(text).unwrap().len(), 2, "kody uruchamiające odpadają");
+        assert_eq!(parse(text).unwrap().len(), 2, "start-up codes are dropped");
         run(text, &mut bus);
         assert_eq!(bus.read32(0x100), 0x1234_00AB);
     }
@@ -527,13 +527,13 @@ mod tests {
         run("E2000100 0001", &mut bus);
         assert_eq!(bus.read16(0x100), 0x0010);
         run("E2000100 FFFF", &mut bus);
-        assert_eq!(bus.read16(0x100), 0x000F, "dodanie FFFF to odjęcie 1");
+        assert_eq!(bus.read16(0x100), 0x000F, "adding FFFF subtracts 1");
     }
 
     #[test]
     fn code_breaker_series_steps_value_and_address() {
         let mut bus = FlatBus::new(0x1000);
-        // 3 zapisy od 0x100 co 4 bajty, wartości 10, 12, 14.
+        // 3 writes from 0x100 every 4 bytes, values 10, 12, 14.
         run("42000100 0010\n00020003 0004", &mut bus);
         assert_eq!(bus.read16(0x100), 0x10);
         assert_eq!(bus.read16(0x104), 0x12);
@@ -544,7 +544,7 @@ mod tests {
 
     #[test]
     fn code_breaker_conditions_guard_only_the_next_code() {
-        // (typ, wartość w pamięci, argument, czy spełniony)
+        // (type, value in memory, argument, whether it holds)
         for (kind, memory, argument, expected) in [
             (0x7, 5, 5, true),
             (0x7, 5, 6, false),
@@ -563,8 +563,8 @@ mod tests {
                 &format!("{kind:X}2000100 {argument:04X}\n82000200 0001\n82000202 0001"),
                 &mut bus,
             );
-            assert_eq!(bus.read16(0x200), u16::from(expected), "typ {kind:X}");
-            assert_eq!(bus.read16(0x202), 1, "kolejny kod działa zawsze");
+            assert_eq!(bus.read16(0x200), u16::from(expected), "type {kind:X}");
+            assert_eq!(bus.read16(0x202), 1, "the next code always works");
         }
     }
 
@@ -574,7 +574,7 @@ mod tests {
         let mut bus = FlatBus::new(0x1000);
         bus.write16(0x100, 1);
         run(text, &mut bus);
-        assert_eq!(bus.read32(0x200), 0, "drugi warunek niespełniony");
+        assert_eq!(bus.read32(0x200), 0, "the second condition does not hold");
         bus.write16(0x102, 2);
         run(text, &mut bus);
         assert_eq!(bus.read32(0x200), 0x0007_0007);
@@ -584,11 +584,11 @@ mod tests {
     fn code_breaker_key_condition_needs_all_listed_buttons() {
         let mut bus = FlatBus::new(0x1000);
         let keys = KEYINPUT & 0xFFF;
-        // Przyciski L (bit 9) i R (bit 8); bit skasowany = wciśnięty.
+        // Buttons L (bit 9) and R (bit 8); bit cleared = pressed.
         let text = "D0000020 0300\n82000200 0001";
         bus.write16(keys, 0x03FF & !0x0100);
         run(text, &mut bus);
-        assert_eq!(bus.read16(0x200), 0, "tylko R");
+        assert_eq!(bus.read16(0x200), 0, "only R");
         bus.write16(keys, 0x03FF & !0x0300);
         run(text, &mut bus);
         assert_eq!(bus.read16(0x200), 1);

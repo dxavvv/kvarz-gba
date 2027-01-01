@@ -1,9 +1,9 @@
-//! Przechwytywanie dźwięku z mikrofonu (domyślne urządzenie wejściowe) na potrzeby nagrań.
+//! Capturing sound from the microphone (default input device) for recordings.
 //!
-//! Strumień jest otwierany dopiero po kliknięciu przycisku mikrofonu – dopóki użytkownik go nie
-//! włączy, program niczego nie przechwytuje. Callback urządzenia miesza kanały do mono i odkłada
-//! próbki w kolejce; wątek emulacji odbiera je co klatkę, zmienia częstotliwość próbkowania na
-//! częstotliwość pliku i przekazuje nagrywarce, która miksuje je z dźwiękiem gry.
+//! The stream is opened only after the microphone button is clicked: until the user turns it
+//! on, the program captures nothing. The device callback mixes the channels to mono and puts
+//! the samples in a queue; the emulation thread collects them every frame, converts the sample rate to
+//! that of the file and passes them to the recorder, which mixes them with the game sound.
 
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
@@ -13,12 +13,12 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample, Stream};
 
 use crate::i18n::{t, tf};
 
-/// Najwięcej zbuforowanych próbek (ok. 1 s) – zabezpieczenie, gdyby nikt ich nie odbierał.
+/// The most buffered samples (about 1 s), a safeguard in case nobody collects them.
 const MAX_BUFFERED_SECONDS: usize = 1;
 
 struct Shared {
     samples: Mutex<Vec<f32>>,
-    /// Szczyt głośności ostatnich próbek ×1000 (do wskaźnika poziomu).
+    /// Peak volume of the last samples ×1000 (for the level indicator).
     peak_milli: AtomicU32,
 }
 
@@ -31,7 +31,7 @@ pub struct Mic {
 }
 
 impl Mic {
-    /// Otwiera domyślny mikrofon. Błąd ma czytelny opis dla użytkownika.
+    /// Opens the default microphone. The error has a readable description for the user.
     pub fn open(target_rate: u32) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = host
@@ -84,7 +84,7 @@ impl Mic {
         })
     }
 
-    /// Odbiera zebrane próbki, zmienia ich częstotliwość na docelową i dopisuje do `out` (mono).
+    /// Collects the gathered samples, converts their rate to the target one and appends them to `out` (mono).
     pub fn take_into(&mut self, out: &mut Vec<f32>) {
         let raw = match self.shared.samples.lock() {
             Ok(mut s) => std::mem::take(&mut *s),
@@ -93,10 +93,10 @@ impl Mic {
         self.resampler.process_into(&raw, out);
     }
 
-    /// Poziom sygnału 0..1 (szczyt od ostatniego odczytu, opada z czasem).
+    /// Signal level 0..1 (peak since the last read, falls with time).
     pub fn level(&self) -> f32 {
         let v = self.shared.peak_milli.load(Relaxed);
-        self.shared.peak_milli.store(v * 7 / 10, Relaxed); // opadanie ~30% na odczyt
+        self.shared.peak_milli.store(v * 7 / 10, Relaxed); // falls by ~30% per read
         (v as f32 / 1000.0).min(1.0)
     }
 

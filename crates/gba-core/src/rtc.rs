@@ -1,15 +1,15 @@
-//! Zegar czasu rzeczywistego kartridża (Seiko S-3511A) podłączony przez port GPIO.
+//! Real-time clock of the cartridge (Seiko S-3511A), connected through the GPIO port.
 //!
-//! Port leży w ROM-ie pod 0x080000C4 (dane), 0x080000C6 (kierunek) i 0x080000C8
-//! (kontrola; bit 0 = odczyt portu włączony). Piny: bit 0 = SCK, bit 1 = SIO, bit 2 = CS.
+//! The port lies in ROM at 0x080000C4 (data), 0x080000C6 (direction) and 0x080000C8
+//! (control; bit 0 = reading the port enabled). Pins: bit 0 = SCK, bit 1 = SIO, bit 2 = CS.
 //!
-//! Protokół (jak w SDK, np. `siirtc.c`): przy CS=1 GBA wysyła bajt komendy
-//! **MSB-first** (`0110 rrr d`: rrr = rejestr, d = 1 odczyt/0 zapis), po czym
-//! dane przechodzą **LSB-first**, bit na narastające zbocze SCK.
+//! Protocol (as in the SDK, e.g. `siirtc.c`): with CS=1 the GBA sends the command byte
+//! **MSB-first** (`0110 rrr d`: rrr = register, d = 1 read/0 write), after which
+//! the data goes **LSB-first**, one bit per rising edge of SCK.
 
 use crate::state::{Snapshot, StateReader, StateWriter};
 
-/// Czas w formacie liczb dziesiętnych (konwersja do BCD robi sam układ).
+/// Time as decimal numbers (the chip itself converts to BCD).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RtcTime {
     /// Rok 0–99 (2000–2099).
@@ -25,7 +25,7 @@ pub struct RtcTime {
 
 impl Default for RtcTime {
     fn default() -> Self {
-        // Stała data zapewnia deterministyczne uruchomienia (testy, save states).
+        // A fixed date makes runs deterministic (tests, save states).
         Self {
             year: 1,
             month: 1,
@@ -38,25 +38,25 @@ impl Default for RtcTime {
     }
 }
 
-/// Źródło czasu dostarczane przez frontend (rdzeń nie zna zegara systemowego).
+/// Time source supplied by the frontend (the core does not know the system clock).
 pub type Clock = Box<dyn FnMut() -> RtcTime + Send>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
     Idle,
     Command,
-    /// GBA wysyła dane (zapis rejestru): ile bajtów jeszcze oczekujemy.
+    /// The GBA sends data (register write): how many bytes we still expect.
     Write {
         reg: u8,
         remaining: u8,
     },
-    /// Układ wysyła dane (odczyt rejestru).
+    /// The chip sends data (register read).
     Read,
 }
 
 pub struct Rtc {
     clock: Option<Clock>,
-    /// Wartości portu: dane, kierunek (1 = wyjście GBA), kontrola.
+    /// Port values: data, direction (1 = GBA output), control.
     data: u8,
     direction: u8,
     read_enabled: bool,
@@ -66,11 +66,11 @@ pub struct Rtc {
     bit_count: u8,
     shift: u8,
     status: u8,
-    /// Bajty odpowiedzi i pozycja (bit w bajcie / bajt).
+    /// Bytes of the response and the position (bit in byte / byte).
     out: Vec<u8>,
     out_byte: usize,
     out_bit: u8,
-    /// Bit wystawiany przez układ na SIO.
+    /// The bit the chip drives on SIO.
     sio_out: bool,
 }
 
@@ -115,16 +115,16 @@ impl Rtc {
         }
     }
 
-    /// Czy odczyty spod 0x080000C4..=C9 mają zwracać port zamiast bajtów ROM-u.
+    /// Whether reads from 0x080000C4..=C9 should return the port instead of ROM bytes.
     pub fn readable(&self) -> bool {
         self.read_enabled
     }
 
-    /// Odczyt rejestru portu (`offset` = 0xC4, 0xC6 lub 0xC8, parzysty).
+    /// Reads a port register (`offset` = 0xC4, 0xC6 or 0xC8, even).
     pub fn read(&self, offset: u32) -> u16 {
         match offset & !1 {
             0xC4 => {
-                // Piny wejściowe pokazują stan wystawiany przez układ (tylko SIO), wyjściowe – zatrzask.
+                // Input pins show the state driven by the chip (SIO only), output pins show the latch.
                 let mut v = self.data & self.direction;
                 if self.direction & 2 == 0 && self.sio_out {
                     v |= 2;
@@ -147,14 +147,14 @@ impl Rtc {
         }
     }
 
-    /// Przetwarza zmianę stanu pinów (wywoływane po każdym zapisie portu danych).
+    /// Processes a change of the pin state (called after every write to the data port).
     fn update(&mut self) {
         let sck = self.data & 1 != 0;
         let sio = self.data & 2 != 0;
         let cs = self.data & 4 != 0;
 
         if cs && !self.cs {
-            // CS 0→1 rozpoczyna transakcję.
+            // CS 0→1 begins a transaction.
             self.phase = Phase::Command;
             self.bit_count = 0;
             self.shift = 0;
@@ -182,14 +182,14 @@ impl Rtc {
                 }
             }
             Phase::Write { reg, remaining } => {
-                self.shift |= (sio as u8) << self.bit_count; // dane: LSB-first
+                self.shift |= (sio as u8) << self.bit_count; // data: LSB-first
                 self.bit_count += 1;
                 if self.bit_count == 8 {
                     let byte = self.shift;
                     self.shift = 0;
                     self.bit_count = 0;
                     if reg == 1 {
-                        self.status = byte; // reszta rejestrów zapisu jest ignorowana
+                        self.status = byte; // the other write registers are ignored
                     }
                     self.phase = if remaining > 1 {
                         Phase::Write {
@@ -202,7 +202,7 @@ impl Rtc {
                 }
             }
             Phase::Read => {
-                // Układ wystawia kolejny bit tuż przed tym, jak GBA go odczyta (po narastającym SCK).
+                // The chip drives the next bit just before the GBA reads it (after the rising SCK).
                 let byte = self.out.get(self.out_byte).copied().unwrap_or(0);
                 self.sio_out = byte >> self.out_bit & 1 != 0;
                 self.out_bit += 1;
@@ -229,7 +229,7 @@ impl Rtc {
             _ => 0,
         };
         if reg == 0 {
-            self.status = 0; // komenda Reset
+            self.status = 0; // Reset command
         }
         if read {
             self.out = self.read_register(reg);
@@ -251,7 +251,7 @@ impl Rtc {
     fn read_register(&mut self, reg: u8) -> Vec<u8> {
         let t = self.now();
         let hour = if self.status & 0x40 != 0 {
-            bcd(t.hour) // tryb 24-godzinny
+            bcd(t.hour) // 24-hour mode
         } else {
             let pm = if t.hour >= 12 { 0x80 } else { 0 };
             bcd(if t.hour.is_multiple_of(12) {
@@ -329,7 +329,7 @@ impl Snapshot for Rtc {
 mod tests {
     use super::*;
 
-    /// Symuluje bit-banging z SDK: ustawia piny i zapisuje port.
+    /// Simulates bit-banging from the SDK: sets the pins and writes the port.
     struct Gba<'a>(&'a mut Rtc);
 
     impl Gba<'_> {
@@ -340,7 +340,7 @@ mod tests {
 
         fn start(&mut self) {
             self.0.write(0xC8, 1);
-            self.0.write(0xC6, 7); // SCK, SIO, CS jako wyjścia
+            self.0.write(0xC6, 7); // SCK, SIO, CS as outputs
             self.pins(true, false, false);
             self.pins(true, false, true);
         }
@@ -362,7 +362,7 @@ mod tests {
         }
 
         fn read_byte(&mut self) -> u8 {
-            self.0.write(0xC6, 5); // SIO jako wejście
+            self.0.write(0xC6, 5); // SIO as input
             let mut v = 0;
             for i in 0..8 {
                 self.pins(false, false, true);
@@ -397,11 +397,11 @@ mod tests {
         });
         let mut g = Gba(&mut rtc);
         g.start();
-        g.send_command(0x62); // status: zapis
-        g.send_data(0x40); // tryb 24h
+        g.send_command(0x62); // status: write
+        g.send_data(0x40); // 24h mode
         g.end();
         g.start();
-        g.send_command(0x65); // datetime: odczyt
+        g.send_command(0x65); // datetime: read
         let bytes: Vec<u8> = (0..7).map(|_| g.read_byte()).collect();
         g.end();
         assert_eq!(bytes, vec![0x24, 0x12, 0x08, 0x02, 0x17, 0x05, 0x59]);
@@ -415,7 +415,7 @@ mod tests {
         });
         let mut g = Gba(&mut rtc);
         g.start();
-        g.send_command(0x67); // time: odczyt (status = 0 → tryb 12h)
+        g.send_command(0x67); // time: read (status = 0 → 12h mode)
         let hour = g.read_byte();
         assert_eq!(hour, 0x80 | 0x03);
     }

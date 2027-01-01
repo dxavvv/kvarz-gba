@@ -1,7 +1,7 @@
-//! Wyjście audio: kolejka próbek z emulatora (32768 Hz, stereo) → urządzenie (cpal).
+//! Audio output: a queue of samples from the emulator (32768 Hz, stereo) → the device (cpal).
 //!
-//! Callback urządzenia sam resampluje liniowo do jego częstotliwości. Rozmiar
-//! kolejki służy też do synchronizacji emulacji z zegarem audio.
+//! The device callback itself resamples linearly to the device rate. The size of the
+//! queue also serves to synchronise the emulation with the audio clock.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -13,9 +13,9 @@ const SOURCE_RATE: f64 = gba_core::apu::SAMPLE_RATE as f64;
 
 type Queue = Arc<Mutex<VecDeque<f32>>>;
 
-/// Docelowa długość kolejki: ok. 50 ms audio (w ramkach emulatora).
+/// Target queue length: about 50 ms of audio (in emulator frames).
 pub const TARGET_QUEUE_FRAMES: usize = gba_core::apu::SAMPLE_RATE as usize / 20;
-/// Wzmocnienie części proporcjonalnej i całkującej regulatora oraz maksymalna korekta (±30%).
+/// Gain of the proportional and integral parts of the controller and the maximum correction (±30%).
 const RATE_KP: f64 = 0.01;
 const RATE_KI: f64 = 0.002;
 const RATE_LIMIT: f64 = 0.3;
@@ -28,7 +28,7 @@ pub struct AudioOut {
 }
 
 impl AudioOut {
-    /// `None`, jeśli brak urządzenia lub nie da się uruchomić strumienia.
+    /// `None` if there is no device or the stream cannot be started.
     pub fn new() -> Option<Self> {
         let host = cpal::default_host();
         let device = host.default_output_device()?;
@@ -61,25 +61,25 @@ impl AudioOut {
         })
     }
 
-    /// Dokłada próbki stereo (przeplot L/R) w częstotliwości emulatora.
+    /// Adds stereo samples (interleaved L/R) at the emulator's rate.
     pub fn push(&self, samples: &[f32]) {
         if let Ok(mut q) = self.queue.lock() {
             q.extend(samples.iter().copied());
         }
     }
 
-    /// Ile ramek stereo (w częstotliwości emulatora) czeka w kolejce.
+    /// How many stereo frames (at the emulator's rate) wait in the queue.
     pub fn queued_frames(&self) -> usize {
         self.queue.lock().map(|q| q.len() / 2).unwrap_or(0)
     }
 
-    /// Ile ramek urządzenia zostało dotąd wyemitowanych (do diagnostyki tempa).
+    /// How many device frames have been played so far (to diagnose the pace).
     pub fn device_frames(&self) -> u64 {
         self.consumed.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// Odrzuca najstarsze próbki, gdy kolejka przekracza `max_frames` (zabezpieczenie przed
-    /// narastającym opóźnieniem dźwięku, np. po zawieszeniu okna).
+    /// Discards the oldest samples when the queue exceeds `max_frames` (protection against a
+    /// growing sound delay, e.g. after the window froze).
     pub fn trim(&self, max_frames: usize) {
         if let Ok(mut q) = self.queue.lock() {
             let frames = q.len() / 2;
@@ -107,12 +107,12 @@ where
 {
     let channels = config.channels as usize;
     let step = SOURCE_RATE / config.sample_rate as f64;
-    // Regulacja częstotliwości próbkowania (PI): urządzenia audio często grają odrobinę szybciej lub
-    // wolniej, niż deklarują. Gdy kolejka puchnie, zużywamy ją nieco szybciej, gdy się kurczy – wolniej.
-    // Dzięki temu tempo gry wyznacza zegar emulatora, a dźwięk i tak nie trzeszczy i trzyma wysokość.
+    // Sample rate control (PI): audio devices often play slightly faster or
+    // slower than they declare. When the queue swells we consume it a little faster, when it shrinks, slower.
+    // The pace of the game is thus set by the emulator's clock, and the sound still does not crackle and keeps its pitch.
     let target = TARGET_QUEUE_FRAMES as f64;
     let mut adjust = 0.0f64;
-    // Stan resamplera: dwie sąsiednie próbki źródłowe i ułamkowa pozycja między nimi.
+    // Resampler state: two neighbouring source samples and the fractional position between them.
     let (mut prev, mut next) = ([0.0f32; 2], [0.0f32; 2]);
     let mut pos = 0.0f64;
 
@@ -133,7 +133,7 @@ where
                     while pos >= 1.0 {
                         pos -= 1.0;
                         prev = next;
-                        // Przy niedoborze próbek trzymamy ostatnią wartość (cisza zamiast trzasku).
+                        // When samples run short we hold the last value (silence instead of a pop).
                         if q.len() >= 2 {
                             next = [q.pop_front().unwrap_or(0.0), q.pop_front().unwrap_or(0.0)];
                         }

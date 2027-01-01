@@ -1,21 +1,21 @@
-//! Minimalny zapis kontenera AVI (RIFF): jeden strumień wideo MJPEG i jeden dźwięk PCM 16-bit.
+//! Minimal writer of the AVI (RIFF) container: one MJPEG video stream and one 16-bit PCM sound stream.
 //!
-//! Format wybrano, bo jest prosty i nie wymaga zewnętrznego kodera (np. ffmpeg), a odtwarza go
-//! każdy popularny odtwarzacz (VLC, mpv, Windows, przeglądarki po konwersji). Układ pliku:
+//! The format was chosen because it is simple and needs no external encoder (e.g. ffmpeg), and
+//! every popular player can play it (VLC, mpv, Windows, browsers after conversion). File layout:
 //!
 //! ```text
 //! RIFF 'AVI '
-//!   LIST 'hdrl'  ← avih + dwa LIST 'strl' (wideo: strh+strf, dźwięk: strh+strf)
-//!   LIST 'movi'  ← kolejne fragmenty '00dc' (klatka JPEG) i '01wb' (próbki PCM)
-//!   idx1         ← indeks wszystkich fragmentów (offset liczony od znacznika 'movi')
+//!   LIST 'hdrl'  ← avih + two LIST 'strl' (video: strh+strf, sound: strh+strf)
+//!   LIST 'movi'  ← consecutive chunks '00dc' (JPEG frame) and '01wb' (PCM samples)
+//!   idx1         ← index of all chunks (offset counted from the 'movi' marker)
 //! ```
 //!
-//! Rozmiary list i liczniki klatek są nieznane przed końcem nagrania, więc nagłówek zapisujemy
-//! z zerami, a [`AviWriter::finish`] wraca i je uzupełnia (stąd `Seek`).
+//! List sizes and frame counters are unknown before the recording ends, so we write the header
+//! with zeros and [`AviWriter::finish`] goes back and fills them in (hence `Seek`).
 
 use std::io::{self, Seek, SeekFrom, Write};
 
-/// Największy rozmiar pliku, jaki zapisujemy (RIFF używa 32-bitowych offsetów; zostawiamy zapas).
+/// The largest file we write (RIFF uses 32-bit offsets; we leave a margin).
 pub const MAX_FILE_BYTES: u64 = 1_900_000_000;
 
 /// Parametry strumieni.
@@ -23,7 +23,7 @@ pub const MAX_FILE_BYTES: u64 = 1_900_000_000;
 pub struct AviParams {
     pub width: u32,
     pub height: u32,
-    /// Liczba klatek na sekundę jako ułamek `rate / scale`.
+    /// Frames per second as the fraction `rate / scale`.
     pub fps_rate: u32,
     pub fps_scale: u32,
     pub audio_rate: u32,
@@ -40,11 +40,11 @@ struct IndexEntry {
 pub struct AviWriter<W: Write + Seek> {
     w: W,
     p: AviParams,
-    /// Bieżąca pozycja w pliku (liczymy sami, żeby nie wywoływać `seek` przy każdym fragmencie).
+    /// Current position in the file (we count it ourselves to avoid calling `seek` for every chunk).
     pos: u64,
     movi_tag_pos: u64,
     movi_size_pos: u64,
-    // Pozycje pól do uzupełnienia na końcu.
+    // Positions of the fields to fill in at the end.
     patch_total_frames: u64,
     patch_max_bytes: u64,
     patch_video_len: u64,
@@ -66,7 +66,7 @@ fn patch32(v: &mut [u8], at: usize, x: u32) {
     v[at..at + 4].copy_from_slice(&x.to_le_bytes());
 }
 
-/// Otwiera listę (`LIST` + rozmiar + typ); zwraca pozycję pola rozmiaru.
+/// Opens a list (`LIST` + size + type); returns the position of the size field.
 fn begin_list(v: &mut Vec<u8>, kind: &[u8; 4]) -> usize {
     v.extend_from_slice(b"LIST");
     let at = v.len();
@@ -75,7 +75,7 @@ fn begin_list(v: &mut Vec<u8>, kind: &[u8; 4]) -> usize {
     at
 }
 
-/// Zamyka listę: rozmiar obejmuje wszystko po polu rozmiaru.
+/// Closes a list: the size covers everything after the size field.
 fn end_list(v: &mut [u8], size_at: usize) {
     let size = (v.len() - (size_at + 4)) as u32;
     patch32(v, size_at, size);
@@ -85,18 +85,18 @@ impl<W: Write + Seek> AviWriter<W> {
     pub fn new(mut w: W, p: AviParams) -> io::Result<Self> {
         let mut h: Vec<u8> = Vec::with_capacity(4096);
         h.extend_from_slice(b"RIFF");
-        put32(&mut h, 0); // rozmiar pliku – uzupełniany w finish()
+        put32(&mut h, 0); // file size, filled in by finish()
         h.extend_from_slice(b"AVI ");
 
         let hdrl = begin_list(&mut h, b"hdrl");
-        // --- avih (główny nagłówek) ---
+        // --- avih (main header) ---
         h.extend_from_slice(b"avih");
         put32(&mut h, 56);
         let rate = p.fps_rate.max(1) as u64;
         put32(
             &mut h,
             ((1_000_000u64 * p.fps_scale as u64 + rate / 2) / rate) as u32,
-        ); // µs na klatkę (zaokrąglone)
+        ); // µs per frame (rounded)
         let patch_max_bytes = h.len() as u64;
         put32(&mut h, 0); // dwMaxBytesPerSec
         put32(&mut h, 0); // dwPaddingGranularity
@@ -110,28 +110,28 @@ impl<W: Write + Seek> AviWriter<W> {
         put32(&mut h, p.width);
         put32(&mut h, p.height);
         for _ in 0..4 {
-            put32(&mut h, 0); // zarezerwowane
+            put32(&mut h, 0); // reserved
         }
 
-        // --- strumień wideo ---
+        // --- video stream ---
         let strl_v = begin_list(&mut h, b"strl");
         h.extend_from_slice(b"strh");
         put32(&mut h, 56);
         h.extend_from_slice(b"vids");
         h.extend_from_slice(b"MJPG");
-        put32(&mut h, 0); // flagi
-        put16(&mut h, 0); // priorytet
-        put16(&mut h, 0); // język
+        put32(&mut h, 0); // flags
+        put16(&mut h, 0); // priority
+        put16(&mut h, 0); // language
         put32(&mut h, 0); // dwInitialFrames
         put32(&mut h, p.fps_scale);
         put32(&mut h, p.fps_rate);
         put32(&mut h, 0); // dwStart
         let patch_video_len = h.len() as u64;
-        put32(&mut h, 0); // dwLength (liczba klatek)
+        put32(&mut h, 0); // dwLength (number of frames)
         let sug1 = h.len() as u64;
         put32(&mut h, 0); // dwSuggestedBufferSize
-        put32(&mut h, 0xFFFF_FFFF); // jakość domyślna
-        put32(&mut h, 0); // dwSampleSize (0 = zmienny)
+        put32(&mut h, 0xFFFF_FFFF); // default quality
+        put32(&mut h, 0); // dwSampleSize (0 = variable)
         put16(&mut h, 0);
         put16(&mut h, 0);
         put16(&mut h, p.width as u16);
@@ -151,14 +151,14 @@ impl<W: Write + Seek> AviWriter<W> {
         put32(&mut h, 0);
         end_list(&mut h, strl_v);
 
-        // --- strumień audio (PCM 16-bit) ---
+        // --- audio stream (16-bit PCM) ---
         let block_align = p.channels as u32 * 2;
         let byte_rate = p.audio_rate * block_align;
         let strl_a = begin_list(&mut h, b"strl");
         h.extend_from_slice(b"strh");
         put32(&mut h, 56);
         h.extend_from_slice(b"auds");
-        put32(&mut h, 0); // brak kodeka
+        put32(&mut h, 0); // no codec
         put32(&mut h, 0);
         put16(&mut h, 0);
         put16(&mut h, 0);
@@ -167,7 +167,7 @@ impl<W: Write + Seek> AviWriter<W> {
         put32(&mut h, byte_rate); // dwRate
         put32(&mut h, 0);
         let patch_audio_len = h.len() as u64;
-        put32(&mut h, 0); // dwLength (liczba bloków próbek)
+        put32(&mut h, 0); // dwLength (number of sample blocks)
         let sug2 = h.len() as u64;
         put32(&mut h, 0);
         put32(&mut h, 0xFFFF_FFFF);
@@ -189,7 +189,7 @@ impl<W: Write + Seek> AviWriter<W> {
 
         let movi = begin_list(&mut h, b"movi");
         let movi_size_pos = movi as u64;
-        let movi_tag_pos = (movi + 4) as u64; // tu leży napis 'movi'
+        let movi_tag_pos = (movi + 4) as u64; // the text 'movi' lies here
         w.write_all(&h)?;
         Ok(Self {
             w,
@@ -209,7 +209,7 @@ impl<W: Write + Seek> AviWriter<W> {
         })
     }
 
-    /// Liczba bajtów zapisanych dotąd (z indeksem, który dojdzie na końcu, byłoby nieco więcej).
+    /// Number of bytes written so far (the index added at the end makes it slightly more).
     pub fn bytes_written(&self) -> u64 {
         self.pos + self.index.len() as u64 * 16
     }
@@ -234,14 +234,14 @@ impl<W: Write + Seek> AviWriter<W> {
         Ok(())
     }
 
-    /// Dodaje klatkę wideo (kompletny plik JPEG).
+    /// Adds a video frame (a complete JPEG file).
     pub fn write_video(&mut self, jpeg: &[u8]) -> io::Result<()> {
         self.chunk(b"00dc", 0x10, jpeg)?;
         self.video_frames += 1;
         Ok(())
     }
 
-    /// Dodaje próbki audio (PCM 16-bit little-endian, przeplot kanałów).
+    /// Adds audio samples (16-bit little-endian PCM, interleaved channels).
     pub fn write_audio(&mut self, pcm: &[u8]) -> io::Result<()> {
         if pcm.is_empty() {
             return Ok(());
@@ -255,7 +255,7 @@ impl<W: Write + Seek> AviWriter<W> {
         self.video_frames
     }
 
-    /// Kończy plik: zapisuje indeks i uzupełnia rozmiary w nagłówku. Zwraca końcowy rozmiar.
+    /// Finishes the file: writes the index and fills in the sizes in the header. Returns the final size.
     pub fn finish(mut self) -> io::Result<(W, u64)> {
         let mut idx = Vec::with_capacity(8 + self.index.len() * 16);
         idx.extend_from_slice(b"idx1");
@@ -317,7 +317,7 @@ mod tests {
     fn find(b: &[u8], tag: &[u8; 4]) -> usize {
         b.windows(4)
             .position(|w| w == tag)
-            .unwrap_or_else(|| panic!("brak {:?}", std::str::from_utf8(tag)))
+            .unwrap_or_else(|| panic!("missing {:?}", std::str::from_utf8(tag)))
     }
 
     fn sample_file() -> (Vec<u8>, u64) {
@@ -330,10 +330,10 @@ mod tests {
             channels: 2,
         };
         let mut a = AviWriter::new(Cursor::new(Vec::new()), p).unwrap();
-        a.write_video(&[1, 2, 3]).unwrap(); // rozmiar nieparzysty → bajt dopełnienia
+        a.write_video(&[1, 2, 3]).unwrap(); // odd size → padding byte
         a.write_audio(&[0; 8]).unwrap();
         a.write_video(&[4, 5, 6, 7]).unwrap();
-        a.write_audio(&[]).unwrap(); // pusty fragment jest pomijany
+        a.write_audio(&[]).unwrap(); // an empty chunk is skipped
         a.write_video(&[8]).unwrap();
         a.write_audio(&[9; 4]).unwrap();
         let (w, total) = a.finish().unwrap();
@@ -347,13 +347,13 @@ mod tests {
         assert_eq!(&b[8..12], b"AVI ");
         assert_eq!(b.len() as u64, total);
         assert_eq!(u32_at(&b, 4) as usize, b.len() - 8);
-        // LIST hdrl obejmuje dokładnie nagłówki aż do LIST movi.
+        // LIST hdrl covers exactly the headers up to LIST movi.
         let hdrl_size = u32_at(&b, 16) as usize;
         assert_eq!(&b[12..16], b"LIST");
         assert_eq!(&b[20 + hdrl_size..24 + hdrl_size], b"LIST");
         let movi = 20 + hdrl_size;
         assert_eq!(&b[movi + 8..movi + 12], b"movi");
-        // LIST movi kończy się tuż przed idx1.
+        // LIST movi ends just before idx1.
         let movi_size = u32_at(&b, movi + 4) as usize;
         assert_eq!(&b[movi + 8 + movi_size..movi + 12 + movi_size], b"idx1");
     }
@@ -362,17 +362,17 @@ mod tests {
     fn frame_counters_are_patched() {
         let (b, _) = sample_file();
         let avih = find(&b, b"avih") + 8;
-        assert_eq!(u32_at(&b, avih), 16743); // µs na klatkę
+        assert_eq!(u32_at(&b, avih), 16743); // µs per frame
         assert_eq!(u32_at(&b, avih + 16), 3); // dwTotalFrames
         assert_eq!(u32_at(&b, avih + 24), 2); // dwStreams
         assert_eq!(u32_at(&b, avih + 32), 480);
-        // dwLength leży 32 bajty za napisem typu strumienia (type, handler, flagi, prio/język,
+        // dwLength lies 32 bytes after the stream type text (type, handler, flags, prio/language,
         // initial, scale, rate, start, length).
         assert_eq!(u32_at(&b, find(&b, b"vids") + 32), 3);
         assert_eq!(
             u32_at(&b, find(&b, b"auds") + 32),
             3,
-            "12 bajtów PCM = 3 bloki stereo 16-bit"
+            "12 bytes of PCM = 3 blocks of 16-bit stereo"
         );
     }
 
@@ -381,15 +381,15 @@ mod tests {
         let (b, _) = sample_file();
         let idx = find(&b, b"idx1");
         let n = u32_at(&b, idx + 4) as usize / 16;
-        assert_eq!(n, 5, "3 klatki + 2 niepuste fragmenty audio");
+        assert_eq!(n, 5, "3 frames + 2 non-empty audio chunks");
         let movi_tag = find(&b, b"movi");
         let mut ids = Vec::new();
         for i in 0..n {
             let e = idx + 8 + i * 16;
             let (offset, size) = (u32_at(&b, e + 8) as usize, u32_at(&b, e + 12));
             let at = movi_tag + offset;
-            assert_eq!(&b[at..at + 4], &b[e..e + 4], "id fragmentu #{i}");
-            assert_eq!(u32_at(&b, at + 4), size, "rozmiar fragmentu #{i}");
+            assert_eq!(&b[at..at + 4], &b[e..e + 4], "id of chunk #{i}");
+            assert_eq!(u32_at(&b, at + 4), size, "size of chunk #{i}");
             ids.push(String::from_utf8_lossy(&b[e..e + 4]).into_owned());
         }
         assert_eq!(ids, ["00dc", "01wb", "00dc", "00dc", "01wb"]);
@@ -403,7 +403,7 @@ mod tests {
             assert_eq!(
                 u32_at(&b, idx + 8 + i * 16 + 8) % 2,
                 0,
-                "offset fragmentu #{i} musi być parzysty"
+                "offset of chunk #{i} must be even"
             );
         }
     }

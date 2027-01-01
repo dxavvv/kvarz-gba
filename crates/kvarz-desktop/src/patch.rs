@@ -1,8 +1,8 @@
-//! Łatki ROM-ów w formatach IPS, UPS i BPS – tak rozprowadza się hacki i tłumaczenia gier.
+//! ROM patches in the IPS, UPS and BPS formats, in which game hacks and translations are distributed.
 //!
-//! Łatka nie zmienia pliku na dysku: nakładamy ją na kopię ROM-u w pamięci. Pliki łatek pochodzą
-//! z internetu, więc każdy odczyt i zapis jest sprawdzany – uszkodzony plik kończy się błędem,
-//! nigdy paniką ani gigantyczną alokacją.
+//! A patch does not change the file on disk: we apply it to a copy of the ROM in memory. Patch files come
+//! from the internet, so every read and write is checked: a damaged file ends with an error,
+//! never with a panic or a gigantic allocation.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -12,21 +12,21 @@ use crc32fast::hash as crc32;
 use crate::i18n::{t, tf};
 use crate::rom;
 
-/// Największy ROM, jaki mieści się w przestrzeni adresowej kartridża GBA.
+/// The largest ROM that fits in the address space of a GBA cartridge.
 const MAX_ROM: usize = 32 * 1024 * 1024;
 
-/// Rozszerzenia łatek w kolejności szukania: najpierw formaty z sumami kontrolnymi.
+/// Patch extensions in search order: first the formats with checksums.
 pub const EXTENSIONS: [&str; 3] = ["bps", "ups", "ips"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PatchError {
-    /// Nie zaczyna się od `PATCH`, `UPS1` ani `BPS1`.
+    /// Does not begin with `PATCH`, `UPS1` or `BPS1`.
     UnknownFormat,
-    /// Plik ucięty, z błędną sumą kontrolną albo z odwołaniami poza zakres.
+    /// A file that is truncated, has a wrong checksum or refers outside the range.
     Damaged,
-    /// Łatka dla innej gry lub innej wersji (suma kontrolna ROM-u się nie zgadza).
+    /// A patch for another game or another version (the ROM checksum does not match).
     WrongRom,
-    /// Wynik byłby większy niż 32 MiB.
+    /// The result would be larger than 32 MiB.
     TooLarge,
 }
 
@@ -43,26 +43,26 @@ impl fmt::Display for PatchError {
     }
 }
 
-/// Wynik udanego nałożenia łatki.
+/// Result of a successfully applied patch.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     Patched(Vec<u8>),
-    /// ROM na dysku jest już załatany tą łatką (rozpoznajemy to tylko w UPS i BPS).
+    /// The ROM on disk is already patched with this patch (recognisable only in UPS and BPS).
     AlreadyApplied,
 }
 
-/// ROM gotowy do uruchomienia.
+/// A ROM ready to run.
 #[derive(Debug)]
 pub struct Game {
     pub rom: Vec<u8>,
-    /// Ścieżka, od której pochodzą nazwy zapisu i stanów.
+    /// The path from which the names of the save and the states are derived.
     pub save_base: PathBuf,
-    /// Nałożona łatka, jeśli jakaś.
+    /// The applied patch, if any.
     pub patch: Option<PathBuf>,
 }
 
-/// Czyta ROM i nakłada łatkę: wskazaną w `explicit` albo leżącą obok i nazwaną jak ROM.
-/// Łatka, która nie pasuje, to błąd – po cichu uruchomiony oryginał myliłby gracza.
+/// Reads a ROM and applies a patch: the one given in `explicit` or one lying next to it, named like the ROM.
+/// A patch that does not fit is an error: silently running the original would mislead the player.
 pub fn load_game(path: &Path, explicit: Option<&Path>) -> Result<Game, String> {
     let rom = rom::load(path)?;
     let Some(patch_path) = explicit
@@ -89,7 +89,7 @@ pub fn load_game(path: &Path, explicit: Option<&Path>) -> Result<Game, String> {
     }
     let bytes = std::fs::read(&patch_path).map_err(|e| failed(&e))?;
     match apply(&rom, &bytes).map_err(|e| failed(&e))? {
-        // Krótszy wynik nie ma nawet nagłówka kartridża.
+        // A shorter result does not even have a cartridge header.
         Outcome::Patched(out) if out.len() < 0xC0 => Err(failed(&PatchError::Damaged)),
         Outcome::Patched(out) => Ok(Game {
             rom: out,
@@ -104,7 +104,7 @@ pub fn load_game(path: &Path, explicit: Option<&Path>) -> Result<Game, String> {
     }
 }
 
-/// ROM o tej samej nazwie co łatka (`gra.ups` → `gra.gba`), gdy ktoś otwiera samą łatkę.
+/// The ROM with the same name as the patch (`game.ups` → `game.gba`), when someone opens only the patch.
 pub fn rom_beside(patch_path: &Path) -> Option<PathBuf> {
     ["gba", "agb", "zip", "bin", "GBA"]
         .iter()
@@ -112,7 +112,7 @@ pub fn rom_beside(patch_path: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Łatka leżąca obok ROM-u i nazwana tak jak on (`gra.gba` + `gra.ups`).
+/// A patch lying next to the ROM and named like it (`game.gba` + `game.ups`).
 pub fn find_beside(rom_path: &Path) -> Option<PathBuf> {
     EXTENSIONS
         .iter()
@@ -121,15 +121,15 @@ pub fn find_beside(rom_path: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Czy ścieżka wskazuje na plik łatki (po rozszerzeniu).
+/// Whether the path points to a patch file (by extension).
 pub fn is_patch_file(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)))
 }
 
-/// Ścieżka, od której pochodzą nazwy zapisu i stanów załatanej gry: `gra.gba` → `gra.patched.gba`.
-/// Hack nie może nadpisać zapisu z oryginału.
+/// The path from which the save and state names of a patched game are derived: `game.gba` → `game.patched.gba`.
+/// A hack must not overwrite the save of the original.
 pub fn patched_name(rom_path: &Path) -> PathBuf {
     let stem = rom_path.file_stem().unwrap_or_default();
     let mut name = stem.to_os_string();
@@ -137,7 +137,7 @@ pub fn patched_name(rom_path: &Path) -> PathBuf {
     rom_path.with_file_name(name)
 }
 
-/// Nakłada łatkę na ROM. Format rozpoznajemy po nagłówku, nie po rozszerzeniu.
+/// Applies a patch to a ROM. The format is recognised by the header, not the extension.
 pub fn apply(rom: &[u8], patch: &[u8]) -> Result<Outcome, PatchError> {
     if patch.starts_with(b"PATCH") {
         ips(rom, patch).map(Outcome::Patched)
@@ -150,7 +150,7 @@ pub fn apply(rom: &[u8], patch: &[u8]) -> Result<Outcome, PatchError> {
     }
 }
 
-/// Czytnik łatki: każdy odczyt poza końcem to uszkodzony plik.
+/// Patch reader: any read past the end means a damaged file.
 struct Reader<'a> {
     data: &'a [u8],
     pos: usize,
@@ -168,7 +168,7 @@ impl<'a> Reader<'a> {
         Ok(self.bytes(1)?[0])
     }
 
-    /// Liczba big-endian o długości `n` bajtów (IPS).
+    /// Big-endian number of `n` bytes (IPS).
     fn big_endian(&mut self, n: usize) -> Result<usize, PatchError> {
         Ok(self
             .bytes(n)?
@@ -176,7 +176,7 @@ impl<'a> Reader<'a> {
             .fold(0, |acc, &b| acc << 8 | usize::from(b)))
     }
 
-    /// Liczba o zmiennej długości (UPS i BPS): 7 bitów na bajt, najwyższy bit kończy liczbę.
+    /// Variable-length number (UPS and BPS): 7 bits per byte, the top bit ends the number.
     fn number(&mut self) -> Result<u64, PatchError> {
         let mut value = 0u64;
         let mut shift = 1u64;
@@ -194,7 +194,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Rozmiar albo długość: nie może przekroczyć największego ROM-u.
+    /// Size or length: must not exceed the largest ROM.
     fn size(&mut self) -> Result<usize, PatchError> {
         let n = self.number()?;
         usize::try_from(n)
@@ -217,13 +217,13 @@ fn ips(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
         }
         let offset = head.iter().fold(0, |acc, &b| acc << 8 | usize::from(b));
         let len = r.big_endian(2)?;
-        // Długość 0 to powtórzenie jednego bajtu (RLE).
+        // Length 0 is a repetition of one byte (RLE).
         let (len, run) = if len == 0 {
             (r.big_endian(2)?, Some(r.byte()?))
         } else {
             (len, None)
         };
-        // Przesunięcie ma 24 bity, a długość 16, więc koniec nigdy nie przekroczy 32 MiB.
+        // The offset has 24 bits and the length 16, so the end never exceeds 32 MiB.
         let end = offset + len;
         if end > out.len() {
             out.resize(end, 0);
@@ -233,14 +233,14 @@ fn ips(rom: &[u8], patch: &[u8]) -> Result<Vec<u8>, PatchError> {
             None => out[offset..end].copy_from_slice(r.bytes(len)?),
         }
     }
-    // Rozszerzenie formatu: trzy bajty po `EOF` skracają plik.
+    // Extension of the format: three bytes after `EOF` shorten the file.
     if patch.len() - r.pos == 3 {
         out.truncate(r.big_endian(3)?);
     }
     Ok(out)
 }
 
-/// Stopka UPS i BPS: CRC32 źródła, wyniku i samej łatki (little-endian).
+/// UPS and BPS footer: CRC32 of the source, the result and the patch itself (little-endian).
 struct Footer {
     source: u32,
     target: u32,
@@ -259,7 +259,7 @@ fn footer(patch: &[u8]) -> Result<Footer, PatchError> {
     })
 }
 
-/// Sprawdza ROM względem sum z łatki: `Ok(true)` – można łatać, `Ok(false)` – już załatany.
+/// Checks a ROM against the sums in the patch: `Ok(true)` = can be patched, `Ok(false)` = already patched.
 fn check_source(rom: &[u8], sums: &Footer) -> Result<bool, PatchError> {
     let crc = crc32(rom);
     if crc == sums.source {
@@ -290,7 +290,7 @@ fn ups(rom: &[u8], patch: &[u8]) -> Result<Outcome, PatchError> {
     let mut at = 0usize;
     while r.pos < r.data.len() {
         at = at.checked_add(r.size()?).ok_or(PatchError::Damaged)?;
-        // Bajty XOR aż do zera włącznie; zero też przesuwa pozycję.
+        // XOR bytes up to and including a zero; the zero also advances the position.
         loop {
             let x = r.byte()?;
             if let Some(b) = out.get_mut(at) {
@@ -335,20 +335,20 @@ fn bps(rom: &[u8], patch: &[u8]) -> Result<Outcome, PatchError> {
             .filter(|&n| n <= target_size - out.len())
             .ok_or(PatchError::Damaged)?;
         match action & 3 {
-            // SourceRead: te same bajty spod tej samej pozycji.
+            // SourceRead: the same bytes from the same position.
             0 => {
                 let part = rom.get(out.len()..out.len() + len);
                 out.extend_from_slice(part.ok_or(PatchError::Damaged)?);
             }
-            // TargetRead: nowe bajty zapisane w łatce.
+            // TargetRead: new bytes stored in the patch.
             1 => out.extend_from_slice(r.bytes(len)?),
-            // SourceCopy: kopia z dowolnego miejsca oryginału.
+            // SourceCopy: a copy from anywhere in the original.
             2 => {
                 let from = relative(&mut r, &mut source_at, len)?;
                 let part = rom.get(from..from + len);
                 out.extend_from_slice(part.ok_or(PatchError::Damaged)?);
             }
-            // TargetCopy: kopia z już zbudowanego wyniku; może nachodzić na siebie (RLE).
+            // TargetCopy: a copy from the result built so far; it may overlap itself (RLE).
             _ => {
                 let from = relative(&mut r, &mut target_at, len)?;
                 if from >= out.len() {
@@ -367,7 +367,7 @@ fn bps(rom: &[u8], patch: &[u8]) -> Result<Outcome, PatchError> {
     Ok(Outcome::Patched(out))
 }
 
-/// Przesuwa wskaźnik kopiowania BPS o liczbę ze znakiem i zwraca początek fragmentu.
+/// Moves the BPS copy pointer by a signed number and returns the beginning of the fragment.
 fn relative(r: &mut Reader, at: &mut i64, len: usize) -> Result<usize, PatchError> {
     let data = r.number()?;
     let magnitude = i64::try_from(data >> 1).map_err(|_| PatchError::Damaged)?;
@@ -398,7 +398,7 @@ mod tests {
         }
     }
 
-    /// Dokłada stopkę z sumami kontrolnymi.
+    /// Adds a footer with checksums.
     fn seal(mut patch: Vec<u8>, source: &[u8], target: &[u8]) -> Vec<u8> {
         patch.extend_from_slice(&crc32(source).to_le_bytes());
         patch.extend_from_slice(&crc32(target).to_le_bytes());
@@ -410,7 +410,7 @@ mod tests {
     fn patched(rom: &[u8], patch: &[u8]) -> Vec<u8> {
         match apply(rom, patch) {
             Ok(Outcome::Patched(v)) => v,
-            other => panic!("oczekiwano załatanego ROM-u, jest {other:?}"),
+            other => panic!("expected a patched ROM, got {other:?}"),
         }
     }
 
@@ -442,8 +442,8 @@ mod tests {
     fn ips_writes_records_runs_and_truncates() {
         let rom = [0u8; 8];
         let mut patch = b"PATCH".to_vec();
-        patch.extend_from_slice(&[0, 0, 1, 0, 2, 0xAA, 0xBB]); // dwa bajty pod 1
-        patch.extend_from_slice(&[0, 0, 6, 0, 0, 0, 4, 0xCC]); // 4× 0xCC pod 6 (wydłuża plik)
+        patch.extend_from_slice(&[0, 0, 1, 0, 2, 0xAA, 0xBB]); // two bytes at 1
+        patch.extend_from_slice(&[0, 0, 6, 0, 0, 0, 4, 0xCC]); // 4× 0xCC at 6 (makes the file longer)
         patch.extend_from_slice(b"EOF");
         assert_eq!(
             patched(&rom, &patch),
@@ -460,13 +460,13 @@ mod tests {
         let mut patch = b"UPS1".to_vec();
         encode(source.len() as u64, &mut patch);
         encode(target.len() as u64, &mut patch);
-        // Blok pod 0: 'H'^'J', potem zero.
+        // Block at 0: 'H'^'J', then a zero.
         encode(0, &mut patch);
         patch.extend_from_slice(&[b'H' ^ b'J', 0]);
-        // Od pozycji 2 do 'w' (7) pięć bajtów przerwy.
+        // From position 2 to 'w' (7) there are five bytes of gap.
         encode(5, &mut patch);
         patch.extend_from_slice(&[b'w' ^ b'W', 0]);
-        // Od pozycji 9 do 12 (poza źródłem) trzy bajty przerwy.
+        // From position 9 to 12 (outside the source) three bytes of gap.
         encode(3, &mut patch);
         patch.extend_from_slice(b"!!\0");
         let patch = seal(patch, &source, &target);
@@ -486,14 +486,14 @@ mod tests {
         encode(3, &mut patch);
         patch.extend_from_slice(b"xml");
         let action = |mode: u64, len: u64| (len - 1) << 2 | mode;
-        encode(action(0, 2), &mut patch); // "01" z tej samej pozycji
-        encode(action(2, 4), &mut patch); // "6789" spod 6
+        encode(action(0, 2), &mut patch); // "01" from the same position
+        encode(action(2, 4), &mut patch); // "6789" from 6
         encode(6 << 1, &mut patch);
         encode(action(1, 2), &mut patch);
         patch.extend_from_slice(b"AB");
-        encode(action(3, 4), &mut patch); // "ABAB" spod 6 wyniku, z nakładaniem
+        encode(action(3, 4), &mut patch); // "ABAB" from 6 of the result, overlapping
         encode(6 << 1, &mut patch);
-        encode(action(2, 2), &mut patch); // "67": cofnięcie z 10 na 6
+        encode(action(2, 2), &mut patch); // "67": back from 10 to 6
         encode(4 << 1 | 1, &mut patch);
         let patch = seal(patch, &source, &target);
 
@@ -517,7 +517,7 @@ mod tests {
             Err(PatchError::TooLarge)
         );
 
-        // Kopia spoza źródła, spoza wyniku i przed początkiem.
+        // A copy from outside the source, from outside the result and from before the beginning.
         for (mode, delta) in [(2u64, 100u64), (3, 0), (2, 3)] {
             let mut bad = b"BPS1".to_vec();
             encode(3, &mut bad);
@@ -528,11 +528,11 @@ mod tests {
             assert_eq!(
                 apply(&source, &seal(bad, &source, b"xyz")),
                 Err(PatchError::Damaged),
-                "tryb {mode}"
+                "mode {mode}"
             );
         }
 
-        // Zmieniony bajt w łatce łamie jej własną sumę kontrolną.
+        // A changed byte in the patch breaks its own checksum.
         let mut good = b"UPS1".to_vec();
         encode(3, &mut good);
         encode(3, &mut good);
@@ -540,10 +540,10 @@ mod tests {
         good[4] ^= 1;
         assert_eq!(apply(&source, &good), Err(PatchError::Damaged));
 
-        // Żaden ucięty początek poprawnej łatki IPS nie może wywołać paniki.
+        // No truncated beginning of a valid IPS patch may cause a panic.
         let ips = b"PATCH\0\0\x01\0\x02\xAA\xBB\0\0\x06\0\0\0\x04\xCCEOF";
         for len in 0..ips.len() {
-            assert!(apply(&source, &ips[..len]).is_err(), "długość {len}");
+            assert!(apply(&source, &ips[..len]).is_err(), "length {len}");
         }
     }
 
@@ -573,10 +573,10 @@ mod tests {
 
     #[test]
     fn patched_games_get_their_own_save_names() {
-        let rom = Path::new("gry/Pokemon v1.1.gba");
+        let rom = Path::new("games/Pokemon v1.1.gba");
         assert_eq!(
             patched_name(rom).with_extension("sav"),
-            Path::new("gry/Pokemon v1.1.patched.sav")
+            Path::new("games/Pokemon v1.1.patched.sav")
         );
         assert!(is_patch_file(Path::new("a/b.UPS")));
         assert!(!is_patch_file(rom));

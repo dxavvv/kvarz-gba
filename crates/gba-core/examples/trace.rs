@@ -1,5 +1,5 @@
-//! Narzędzie diagnostyczne: uruchamia ROM i po wyjściu PC poza ROM wypisuje ostatnie instrukcje.
-//! Użycie: `cargo run --release -p gba-core --example trace -- rom.gba [max_instrukcji]`
+//! Diagnostic tool: runs a ROM and prints the last instructions once PC leaves the ROM.
+//! Usage: `cargo run --release -p gba-core --example trace -- rom.gba [max_instructions]`
 
 use std::collections::VecDeque;
 
@@ -7,7 +7,8 @@ use gba_core::Gba;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let rom = std::fs::read(args.next().expect("podaj ROM")).expect("odczyt ROM");
+    let rom = std::fs::read(args.next().expect("usage: give the path of a ROM"))
+        .expect("could not read the ROM");
     let limit: u64 = args
         .next()
         .map(|s| s.parse().unwrap())
@@ -20,7 +21,7 @@ fn main() {
         let valid =
             (matches!(pc >> 24, 2 | 3 | 8 | 9) || pc < 0x4000) && matches!(sp >> 24, 0 | 2 | 3);
         if !valid {
-            println!("PC uciekł poza ROM po {n} instrukcjach: {pc:#010x}");
+            println!("PC left the ROM after {n} instructions: {pc:#010x}");
             for (pc, op, thumb, cpsr) in &history {
                 println!(
                     "{pc:#010x}: {op:08x} {} cpsr={cpsr:08x}",
@@ -46,7 +47,7 @@ fn main() {
         gba.step();
     }
     println!(
-        "limit instrukcji osiągnięty, PC = {:#010x}, R12 = {}",
+        "instruction limit reached, PC = {:#010x}, R12 = {}",
         gba.cpu.next_instruction_addr(),
         gba.cpu.regs.get(12)
     );

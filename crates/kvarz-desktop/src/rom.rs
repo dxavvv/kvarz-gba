@@ -1,19 +1,19 @@
-//! Wczytywanie ROM-ów: zwykłe pliki `.gba` oraz archiwa `.zip` (pierwszy ROM w środku).
+//! Loading ROMs: plain `.gba` files and `.zip` archives (the first ROM inside).
 
 use std::io::Read;
 use std::path::Path;
 
 use crate::i18n::{t, tf};
 
-/// Rozszerzenia ROM-ów Game Boya (innej konsoli – emulator ich nie uruchomi).
+/// Extensions of Game Boy ROMs (a different console; the emulator does not run them).
 const OTHER_CONSOLES: [&str; 5] = ["gb", "gbc", "nes", "sfc", "smc"];
 
-/// Czy bajty wyglądają jak ROM GBA: nagłówek zawiera stały bajt 0x96 pod 0xB2 (GBATEK).
+/// Whether the bytes look like a GBA ROM: the header has the fixed byte 0x96 at 0xB2 (GBATEK).
 pub fn looks_like_gba(rom: &[u8]) -> bool {
     rom.len() >= 0xC0 && rom[0xB2] == 0x96
 }
 
-/// Czytaj ROM z dysku. Zwraca bajty ROM-u albo komunikat dla użytkownika.
+/// Reads a ROM from disk. Returns the ROM bytes or a message for the user.
 pub fn load(path: &Path) -> Result<Vec<u8>, String> {
     let ext = path
         .extension()
@@ -59,10 +59,10 @@ fn from_zip(bytes: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Rozmiar prawdziwego BIOS-u GBA.
+/// Size of the real GBA BIOS.
 pub const BIOS_SIZE: usize = 0x4000;
 
-/// Czyta plik BIOS-u i sprawdza rozmiar (zły plik zawiesiłby emulator, więc odrzucamy go z komunikatem).
+/// Reads a BIOS file and checks its size (a wrong file would hang the emulator, so we reject it with a message).
 pub fn load_bios(path: &Path) -> Result<Vec<u8>, String> {
     let bytes = std::fs::read(path).map_err(|e| tf("Can't read the BIOS file: {0}", &[&e]))?;
     check_bios(&bytes)?;
@@ -103,7 +103,7 @@ fn validate(rom: &[u8], ext: &str) -> Result<(), String> {
     if rom.len() > 32 * 1024 * 1024 {
         return Err(t("The file is larger than 32 MiB – it isn't a GBA ROM.").into());
     }
-    // Nagłówek GB/GBC zawiera w 0x104 logo Nintendo zaczynające się od CE ED 66 66.
+    // A GB/GBC header has the Nintendo logo at 0x104, starting with CE ED 66 66.
     if rom.len() > 0x108 && rom[0x104..0x108] == [0xCE, 0xED, 0x66, 0x66] && !looks_like_gba(rom) {
         return Err(other_console_message("gb"));
     }

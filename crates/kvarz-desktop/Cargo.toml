@@ -34,5 +34,5 @@ win32console = "0.1.5"
 winresource = "0.1"
 
 [dev-dependencies]
-# Test pokrycia znaków w czcionkach CJK (ta sama wersja, której używa egui).
+# Test of the glyph coverage of the CJK fonts (the same version that egui uses).
 skrifa = "0.49"

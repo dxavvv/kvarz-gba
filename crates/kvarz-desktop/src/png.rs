@@ -1,4 +1,4 @@
-//! Minimalny koder PNG (RGB 8-bit, bez kompresji) – wystarcza do zrzutów ekranu.
+//! Minimal PNG encoder (8-bit RGB, no compression), enough for screenshots.
 
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
@@ -32,19 +32,19 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc32(&body).to_be_bytes());
 }
 
-/// Koduje piksele 0x00RRGGBB (`width * height`) powiększone `scale` razy (najbliższy sąsiad).
+/// Encodes 0x00RRGGBB pixels (`width * height`) enlarged `scale` times (nearest neighbour).
 pub fn encode(pixels: &[u32], width: usize, height: usize, scale: usize) -> Vec<u8> {
     let (w, h) = (width * scale, height * scale);
     let mut raw = Vec::with_capacity((w * 3 + 1) * h);
     for y in 0..h {
-        raw.push(0); // filtr: brak
+        raw.push(0); // filter: none
         for x in 0..w {
             let p = pixels[(y / scale) * width + x / scale];
             raw.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
         }
     }
 
-    // zlib: nagłówek + bloki „stored" + Adler-32
+    // zlib: header + "stored" blocks + Adler-32
     let mut z = vec![0x78, 0x01];
     let mut chunks = raw.chunks(65535).peekable();
     while let Some(c) = chunks.next() {

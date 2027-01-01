@@ -1,11 +1,11 @@
-//! Rejestr stanu programu (CPSR / SPSR).
+//! Program status register (CPSR / SPSR).
 
 use super::mode::Mode;
 
-/// Układ bitów: `NZCV ........ ........ IFT MMMMM`
+/// Bit layout: `NZCV ........ ........ IFT MMMMM`
 ///
-/// Bity 27..8 są zarezerwowane; `Psr` przechowuje je bez zmian, a maskowanie
-/// przy zapisie (MSR) należy do warstwy instrukcji.
+/// Bits 27..8 are reserved; `Psr` keeps them unchanged, and masking
+/// on writes (MSR) belongs to the instruction layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Psr(u32);
 
@@ -51,15 +51,15 @@ impl Psr {
     pub const fn v(self) -> bool {
         self.get(Self::V)
     }
-    /// `true` = przerwania IRQ zablokowane.
+    /// `true` = IRQ interrupts disabled.
     pub const fn irq_disabled(self) -> bool {
         self.get(Self::I)
     }
-    /// `true` = przerwania FIQ zablokowane.
+    /// `true` = FIQ interrupts disabled.
     pub const fn fiq_disabled(self) -> bool {
         self.get(Self::F)
     }
-    /// `true` = stan Thumb, `false` = stan ARM.
+    /// `true` = Thumb state, `false` = ARM state.
     pub const fn thumb(self) -> bool {
         self.get(Self::T)
     }
@@ -86,7 +86,7 @@ impl Psr {
         self.set(Self::T, on)
     }
 
-    /// Tryb zakodowany w bitach 4..0 (`None`, jeśli kod jest nieprawidłowy).
+    /// The mode encoded in bits 4..0 (`None` if the code is invalid).
     pub const fn mode(self) -> Option<Mode> {
         Mode::from_bits(self.0)
     }

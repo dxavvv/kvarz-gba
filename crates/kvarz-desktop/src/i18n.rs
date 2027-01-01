@@ -1,16 +1,16 @@
-//! Tłumaczenia interfejsu.
+//! Interface translations.
 //!
-//! Kluczem jest angielski tekst – dzięki temu kod źródłowy zostaje czytelny, a brakujące
-//! tłumaczenie po prostu pokazuje się po angielsku. Tabela żyje w `lang/strings.tsv`
-//! (kolumny: `en zh es fr it pt de nl sv pl ja ko ru tr`), wczytywana raz przy pierwszym użyciu.
+//! The key is the English text: the source code stays readable, and a missing
+//! translation simply shows up in English. The table lives in `lang/strings.tsv`
+//! (columns: `en zh es fr it pt de nl sv pl ja ko ru tr`) and is loaded once on first use.
 //!
-//! * [`t`] – tekst bez parametrów, zwraca `&'static str` (można go wstawić wszędzie tam, gdzie
-//!   wcześniej stał literał).
-//! * [`tf`] – tekst z parametrami `{0}`, `{1}`, … (kolejność słów bywa różna w różnych językach,
-//!   więc numerujemy, zamiast używać `{}`).
+//! * [`t`]: text without parameters, returns `&'static str` (usable wherever
+//!   a literal would be).
+//! * [`tf`]: text with parameters `{0}`, `{1}`, … (word order differs between languages,
+//!   so we number them instead of using `{}`).
 //!
-//! Aktualny język to globalny atomik: ustawiany z wątku GUI, czytany także przez wątek emulacji
-//! (komunikaty „State saved…” itp.).
+//! The current language is a global atomic: set from the GUI thread and also read by the emulation
+//! thread (messages such as "State saved…").
 
 use std::collections::HashMap;
 use std::fmt::Display;
@@ -18,10 +18,10 @@ use std::sync::OnceLock;
 #[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// Wbudowana tabela tłumaczeń.
+/// Built-in translation table.
 const TABLE: &str = include_str!("../lang/strings.tsv");
 
-/// Obsługiwane języki. Kolejność = kolejność kolumn w tabeli = kolejność w menu.
+/// Supported languages. Order = order of the columns in the table = order in the menu.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Lang {
     #[default]
@@ -59,7 +59,7 @@ impl Lang {
         Lang::Tr,
     ];
 
-    /// Kod ISO 639-1 – zapisywany w ustawieniach i przyjmowany przez `--lang`.
+    /// ISO 639-1 code; saved in the settings and accepted by `--lang`.
     pub fn code(self) -> &'static str {
         match self {
             Lang::En => "en",
@@ -79,7 +79,7 @@ impl Lang {
         }
     }
 
-    /// Nazwa języka w nim samym (tak jak w przełącznikach na stronach www).
+    /// The language's name in the language itself (as in language switches on websites).
     pub fn native_name(self) -> &'static str {
         match self {
             Lang::En => "English",
@@ -99,7 +99,7 @@ impl Lang {
         }
     }
 
-    /// Rozpoznaje kod języka; ignoruje wielkość liter i region (`pt-BR`, `zh_CN` → `pt`, `zh`).
+    /// Recognises a language code; ignores case and region (`pt-BR`, `zh_CN` → `pt`, `zh`).
     pub fn from_code(code: &str) -> Option<Lang> {
         let base = code
             .trim()
@@ -122,14 +122,14 @@ impl Lang {
 #[cfg(not(test))]
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
-// W testach język jest osobny dla każdego wątku – testy działają równolegle i nie mogą sobie
-// nawzajem przełączać języka (reszta testów zakłada angielski).
+// In tests the language is separate for each thread: tests run in parallel and must not
+// switch each other's language (the other tests assume English).
 #[cfg(test)]
 thread_local! {
     static CURRENT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
-/// Przełącza język interfejsu (od następnej klatki wszystkie teksty są już w nowym).
+/// Switches the interface language (from the next frame all texts are in the new one).
 pub fn set(lang: Lang) {
     #[cfg(not(test))]
     CURRENT.store(lang.column() as u8, Ordering::Relaxed);
@@ -137,7 +137,7 @@ pub fn set(lang: Lang) {
     CURRENT.with(|c| c.set(lang.column() as u8));
 }
 
-/// Aktualny język interfejsu.
+/// The current interface language.
 pub fn get() -> Lang {
     #[cfg(not(test))]
     let n = CURRENT.load(Ordering::Relaxed);
@@ -146,8 +146,8 @@ pub fn get() -> Lang {
     Lang::from_u8(n)
 }
 
-/// Zamienia dwuznak `\n` z pliku TSV na prawdziwy nowy wiersz. Tekst bez niego zostaje
-/// wycinkiem wbudowanej tabeli; z nim – jednorazowo „wycieka” (ładowane raz na proces).
+/// Turns the two characters `\n` from the TSV file into a real line break. Text without them stays
+/// a slice of the built-in table; with them it is leaked once (loaded once per process).
 fn unescape(cell: &'static str) -> &'static str {
     if cell.contains("\\n") {
         Box::leak(cell.replace("\\n", "\n").into_boxed_str())
@@ -158,8 +158,8 @@ fn unescape(cell: &'static str) -> &'static str {
 
 type Rows = HashMap<&'static str, Vec<&'static str>>;
 
-/// Rozbija tabelę na wiersze: klucz (kolumna `en`) → komórki wszystkich języków.
-/// Zwraca też błąd pierwszej niepoprawnej linii (używany w testach).
+/// Splits the table into rows: key (column `en`) → cells of all languages.
+/// Also returns the error of the first incorrect line (used in tests).
 fn parse(table: &'static str) -> Result<Rows, String> {
     let mut rows = Rows::new();
     let mut header_seen = false;
@@ -170,7 +170,7 @@ fn parse(table: &'static str) -> Result<Rows, String> {
         let cells: Vec<&'static str> = line.split('\t').map(unescape).collect();
         if cells.len() != Lang::ALL.len() {
             return Err(format!(
-                "linia {}: {} kolumn zamiast {}",
+                "line {}: {} columns instead of {}",
                 n + 1,
                 cells.len(),
                 Lang::ALL.len()
@@ -180,12 +180,12 @@ fn parse(table: &'static str) -> Result<Rows, String> {
             header_seen = true;
             let codes: Vec<&str> = Lang::ALL.iter().map(|l| l.code()).collect();
             if cells != codes {
-                return Err(format!("linia {}: zły nagłówek {cells:?}", n + 1));
+                return Err(format!("line {}: bad header {cells:?}", n + 1));
             }
             continue;
         }
         if rows.insert(cells[0], cells).is_some() {
-            return Err(format!("linia {}: powtórzony klucz", n + 1));
+            return Err(format!("line {}: repeated key", n + 1));
         }
     }
     Ok(rows)
@@ -196,7 +196,7 @@ fn rows() -> &'static Rows {
     ROWS.get_or_init(|| parse(TABLE).unwrap_or_default())
 }
 
-/// Tłumaczy tekst na aktualny język. Brak tłumaczenia lub angielski → zwraca klucz.
+/// Translates a text to the current language. No translation, or English → returns the key.
 pub fn t(key: &'static str) -> &'static str {
     let lang = get();
     if lang == Lang::En {
@@ -208,7 +208,7 @@ pub fn t(key: &'static str) -> &'static str {
     }
 }
 
-/// Tłumaczy tekst i podstawia parametry: `{0}` → `args[0]`, `{1}` → `args[1]`, …
+/// Translates a text and fills in the parameters: `{0}` → `args[0]`, `{1}` → `args[1]`, …
 pub fn tf(key: &'static str, args: &[&dyn Display]) -> String {
     fill(t(key), args)
 }
@@ -235,7 +235,7 @@ fn fill(template: &str, args: &[&dyn Display]) -> String {
     out
 }
 
-/// Zbiór numerów parametrów `{N}` użytych w tekście (do testu spójności tłumaczeń).
+/// The set of parameter numbers `{N}` used in a text (for the test of translation consistency).
 #[cfg(test)]
 fn placeholders(s: &str) -> Vec<u32> {
     let b: Vec<char> = s.chars().collect();
@@ -258,20 +258,20 @@ mod tests {
 
     #[test]
     fn table_is_well_formed() {
-        let rows = parse(TABLE).expect("tabela tłumaczeń jest niepoprawna");
-        assert!(rows.len() > 100, "podejrzanie mało tekstów: {}", rows.len());
+        let rows = parse(TABLE).expect("the translation table is invalid");
+        assert!(rows.len() > 100, "suspiciously few texts: {}", rows.len());
         for (key, cells) in &rows {
             assert!(!key.is_empty());
             for (lang, cell) in Lang::ALL.iter().zip(cells) {
                 assert!(
                     !cell.trim().is_empty(),
-                    "pusta komórka {:?} dla „{key}”",
+                    "empty cell {:?} for \"{key}\"",
                     lang.code()
                 );
                 assert_eq!(
                     cell.trim(),
                     *cell,
-                    "spacje na brzegach ({}): „{key}”",
+                    "spaces at the edges ({}): \"{key}\"",
                     lang.code()
                 );
             }
@@ -287,14 +287,14 @@ mod tests {
                 assert_eq!(
                     placeholders(cell),
                     want,
-                    "złe parametry {{N}} w {} dla „{key}”",
+                    "wrong parameters {{N}} in {} for \"{key}\"",
                     lang.code()
                 );
             }
         }
     }
 
-    /// Każdy tekst `t("…")` / `tf("…", …)` użyty w kodzie musi mieć wiersz w tabeli.
+    /// Every text `t("…")` / `tf("…", …)` used in the code must have a row in the table.
     #[test]
     fn every_used_key_is_in_the_table() {
         let rows = parse(TABLE).unwrap();
@@ -303,13 +303,16 @@ mod tests {
         for src in sources {
             for key in used_keys(src) {
                 used += 1;
-                assert!(rows.contains_key(key.as_str()), "brak w tabeli: „{key}”");
+                assert!(
+                    rows.contains_key(key.as_str()),
+                    "missing from the table: \"{key}\""
+                );
             }
         }
-        assert!(used > 100, "parser kluczy znalazł za mało: {used}");
+        assert!(used > 100, "the key parser found too few: {used}");
     }
 
-    /// I odwrotnie: wiersz w tabeli, którego nikt nie używa, to martwy ciężar.
+    /// And the other way round: a row in the table that nobody uses is dead weight.
     #[test]
     fn no_unused_rows() {
         let rows = parse(TABLE).unwrap();
@@ -317,11 +320,11 @@ mod tests {
         let used: std::collections::HashSet<String> =
             sources.iter().flat_map(|s| used_keys(s)).collect();
         for key in rows.keys() {
-            assert!(used.contains(*key), "nieużywany wiersz: „{key}”");
+            assert!(used.contains(*key), "unused row: \"{key}\"");
         }
     }
 
-    /// Pliki źródłowe, w których szukamy wywołań `t("…")` / `tf("…")`.
+    /// Source files in which we look for calls `t("…")` / `tf("…")`.
     const SOURCES: [&str; 11] = [
         include_str!("app.rs"),
         include_str!("debug.rs"),
@@ -336,7 +339,7 @@ mod tests {
         include_str!("patch.rs"),
     ];
 
-    /// Wyciąga literały z wywołań `t("…")` i `tf("…", …)` (z pominięciem sekcji testów).
+    /// Extracts the literals from calls `t("…")` and `tf("…", …)` (skipping test sections).
     fn used_keys(src: &str) -> Vec<String> {
         let code = src.split("#[cfg(test)]").next().unwrap_or(src);
         let chars: Vec<char> = code.chars().collect();
@@ -348,7 +351,7 @@ mod tests {
             } else {
                 1
             };
-            // Po `(` może być łamanie wiersza (rustfmt) – pomijamy białe znaki.
+            // There may be a line break after `(` (rustfmt), so we skip white space.
             let mut open = i + name_len + 1;
             while chars.get(open).is_some_and(|c| c.is_whitespace()) {
                 open += 1;
@@ -425,7 +428,7 @@ mod tests {
         assert_eq!(fill("{1} before {0}", &[&"a", &7]), "7 before a");
         assert_eq!(fill("no params", &[]), "no params");
         assert_eq!(fill("{0}{0}", &[&"x"]), "xx");
-        // „{” bez cyfry i brakujący argument nie mogą zepsuć tekstu ani spanikować.
+        // A "{" without a digit or a missing argument must not spoil the text or panic.
         assert_eq!(fill("{ok} {3}!", &[&1]), "{ok} !");
     }
 

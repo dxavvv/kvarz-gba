@@ -1,7 +1,7 @@
-//! Wątek emulacji: własny zegar (karta dźwiękowa albo timer), przewijanie wstecz, stany, zapis na dysk.
+//! Emulation thread: its own clock (sound card or timer), rewinding, states, saving to disk.
 //!
-//! Interfejs użytkownika rozmawia z wątkiem przez [`Shared`] (flagi atomowe i ostatnia klatka)
-//! oraz kolejkę poleceń [`Cmd`]; wątek odpowiada zdarzeniami [`Event`].
+//! The user interface talks to the thread through [`Shared`] (atomic flags and the last frame)
+//! and the command queue [`Cmd`]; the thread answers with [`Event`] events.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{
@@ -26,21 +26,21 @@ use crate::mic::Mic;
 use crate::record::{self, Recorder};
 use crate::{audio, input, png, video};
 
-/// Co ile klatek emulacji zapisujemy punkt przewijania i ile ich pamiętamy (~40 s gry).
+/// Every how many emulated frames a rewind point is stored and how many we keep (~40 s of play).
 const REWIND_EVERY: u32 = 2;
 const REWIND_DEPTH: usize = 1200;
-/// Opóźnienie audio, do którego dobijamy: ok. 50 ms.
+/// The audio delay we aim for: about 50 ms.
 const TARGET_QUEUE: usize = audio::TARGET_QUEUE_FRAMES;
-/// Wartość `speed` oznaczająca turbo bez limitu (jak najszybciej).
+/// The value of `speed` that means turbo without a limit (as fast as possible).
 pub const UNCAPPED: u32 = 0;
 const FRAME_TIME: Duration = Duration::from_nanos(16_742_706); // 1e9 * 280896 / 16777216
-/// Co ile klatek odświeżamy dane okien diagnostycznych.
+/// Every how many frames the data of the diagnostic windows is refreshed.
 const DEBUG_EVERY: u32 = 4;
-/// Rozmiar miniatury stanu (RGB), co 2. piksel w obu osiach.
+/// Size of a state thumbnail (RGB), every 2nd pixel on both axes.
 pub const THUMB_W: usize = WIDTH / 2;
 pub const THUMB_H: usize = HEIGHT / 2;
 
-/// Wszystko, co potrzebne do zbudowania (i ponownego zbudowania przy resecie) konsoli.
+/// Everything needed to build (and rebuild on reset) a console.
 pub struct Machine {
     pub rom: Vec<u8>,
     pub bios: Option<Vec<u8>>,
@@ -48,9 +48,9 @@ pub struct Machine {
     pub save_path: PathBuf,
     pub rom_path: PathBuf,
     pub cheats: Vec<Cheat>,
-    /// Skrypt wciskania klawiszy (testy automatyczne); pusty w zwykłej grze.
+    /// Key press script (automated tests); empty in normal play.
     pub script: Vec<crate::script::Step>,
-    /// Maska widocznych warstw (bity 8–12 jak w DISPCNT) – diagnostyka PPU.
+    /// Mask of visible layers (bits 8–12 as in DISPCNT): PPU diagnostics.
     pub layers: u16,
 }
 
@@ -59,8 +59,8 @@ impl Machine {
         self.build_noted(real_clock).0
     }
 
-    /// Jak [`Machine::build`], ale zwraca też komunikat, gdy zapis przyszedł w obcym formacie
-    /// albo z pliku o innym rozszerzeniu niż nasze `.sav` (do pokazania użytkownikowi).
+    /// Like [`Machine::build`], but also returns a message when the save came in a foreign format
+    /// or from a file with an extension other than our `.sav` (to show to the user).
     pub fn build_noted(&self, real_clock: bool) -> (Gba, Option<String>) {
         let mut gba = Gba::new(self.rom.clone(), self.bios.clone(), self.skip_intro);
         let mut note = None;
@@ -85,8 +85,8 @@ impl Machine {
     }
 }
 
-/// Pliki, w których szukamy zapisu gry: nasze `.sav`, potem inne popularne rozszerzenia
-/// (`.srm` – RetroArch, `.dsv` – DeSmuME), także pisane wielkimi literami.
+/// Files in which we look for the game's save: our `.sav`, then other popular extensions
+/// (`.srm` for RetroArch, `.dsv` for DeSmuME), also written in capitals.
 pub fn save_candidates(save_path: &Path) -> Vec<PathBuf> {
     let mut out = vec![save_path.to_path_buf()];
     for ext in ["SAV", "srm", "SRM", "dsv", "DSV"] {
@@ -98,7 +98,7 @@ pub fn save_candidates(save_path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Komunikat dla użytkownika, jeśli zapis wczytano w nietypowy sposób; `None` dla zwykłego `.sav`.
+/// Message for the user if the save was loaded in an unusual way; `None` for a plain `.sav`.
 fn describe_save_load(path: &Path, ours: &Path, info: &gba_core::cart::SaveLoad) -> Option<String> {
     use gba_core::savefile::SaveFormat;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("save");
@@ -118,7 +118,7 @@ fn describe_save_load(path: &Path, ours: &Path, info: &gba_core::cart::SaveLoad)
     (!parts.is_empty()).then(|| tf("Save loaded ({0})", &[&parts.join(", ")]))
 }
 
-/// Kopia zapisu gry robiona przed cofnięciem wczytania stanu (`game.sav.bak`).
+/// Copy of the game save made before undoing the load of a state (`game.sav.bak`).
 fn backup_path(save_path: &Path) -> PathBuf {
     let mut name = save_path.as_os_str().to_owned();
     name.push(".bak");
@@ -133,7 +133,7 @@ pub fn thumb_path(rom_path: &Path, slot: u32) -> PathBuf {
     rom_path.with_extension(format!("ss{slot}.rgb"))
 }
 
-/// Stan zapisywany przy zamykaniu gry, żeby można było wrócić w to samo miejsce.
+/// State saved when a game is closed, to make it possible to return to the same place.
 pub fn resume_path(rom_path: &Path) -> PathBuf {
     rom_path.with_extension("resume")
 }
@@ -142,17 +142,17 @@ pub fn resume_thumb_path(rom_path: &Path) -> PathBuf {
     rom_path.with_extension("resume.rgb")
 }
 
-/// Krótsze sesje (ok. 10 s gry) nie nadpisują punktu powrotu – np. gra otwarta przez pomyłkę.
+/// Shorter sessions (about 10 s of play) do not overwrite the resume point, e.g. a game opened by mistake.
 const RESUME_MIN_FRAMES: u32 = 600;
 
-/// Czy zamykana sesja ma zapisać nowy punkt powrotu. Krótka robi to tylko, gdy stary i tak
-/// jest już nieważny (np. tuż po kontynuacji, która przepisała zapis gry).
+/// Whether the session being closed should save a new resume point. A short one does so only when the old one
+/// is no longer valid anyway (e.g. right after resuming, which rewrote the game save).
 fn keeps_resume_point(frames: u32, old_point_usable: bool) -> bool {
     frames >= RESUME_MIN_FRAMES || (frames > 0 && !old_point_usable)
 }
 
-/// Czy jest do czego wracać: stan istnieje, a zapis gry nie jest od niego nowszy (inaczej
-/// kontynuacja cofnęłaby postęp zapisany później, choćby w innym emulatorze).
+/// Whether there is something to return to: the state exists and the game save is not newer (otherwise
+/// resuming would undo progress saved later, for example in another emulator).
 pub fn resume_available(rom_path: &Path) -> bool {
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let Some(state) = modified(&resume_path(rom_path)) else {
@@ -164,7 +164,7 @@ pub fn resume_available(rom_path: &Path) -> bool {
         .is_none_or(|save| save <= state)
 }
 
-/// Czas lokalny dla zegara RTC kartridża (np. w Pokémonach).
+/// Local time for the cartridge RTC (e.g. in Pokémon games).
 pub fn local_time() -> RtcTime {
     use chrono::{Datelike, Timelike};
     let now = chrono::Local::now();
@@ -179,50 +179,50 @@ pub fn local_time() -> RtcTime {
     }
 }
 
-/// Stan współdzielony z interfejsem.
+/// State shared with the interface.
 pub struct Shared {
     pub keys: AtomicU16,
-    /// Przechył z klawiatury (-1000..=1000) i jasność dla czujników w kartridżu.
+    /// Tilt from the keyboard (-1000..=1000) and brightness for the sensors in the cartridge.
     pub tilt_x: AtomicI16,
     pub tilt_y: AtomicI16,
     pub light: AtomicU8,
-    /// Skróty trzymane na padzie: bity jak w [`input::PAD_HOTKEYS`].
+    /// Shortcuts held on the gamepad: bits as in [`input::PAD_HOTKEYS`].
     pub pad_held: AtomicU16,
     pub paused: AtomicBool,
-    /// 1 = normalna prędkość, więcej = turbo.
+    /// 1 = normal speed, more = turbo.
     pub speed: AtomicU32,
     pub rewinding: AtomicBool,
     pub muted: AtomicBool,
-    /// Głośność w tysięcznych (1000 = 100%).
+    /// Volume in thousandths (1000 = 100%).
     pub volume_milli: AtomicU32,
     pub color: AtomicBool,
     pub blend: AtomicBool,
     pub cheats_on: AtomicBool,
-    /// Czy jest co cofnąć po wczytaniu stanu.
+    /// Whether there is something to undo after loading a state.
     pub can_undo_load: AtomicBool,
-    /// Okna diagnostyczne chcą świeżych danych.
+    /// The diagnostic windows want fresh data.
     pub debug_on: AtomicBool,
-    /// Maska widocznych warstw PPU (bity 8–12).
+    /// Mask of visible PPU layers (bits 8–12).
     pub layers: AtomicU16,
-    /// Zmierzona liczba klatek emulacji na sekundę × 10.
+    /// Measured number of emulated frames per second × 10.
     pub fps10: AtomicU32,
-    /// Numer ostatniej opublikowanej klatki (UI porównuje, żeby wiedzieć, czy odświeżyć teksturę).
+    /// Number of the last published frame (the UI compares it to know whether to refresh the texture).
     pub frame_seq: AtomicU64,
-    /// Ile klatek emulacji upłynęło od startu.
+    /// How many frames have been emulated since the start.
     pub total_frames: AtomicU64,
-    /// Ile klatek jest w buforze przewijania.
+    /// How many frames are in the rewind buffer.
     pub rewind_depth: AtomicU32,
-    /// Trwa nagrywanie rozgrywki; liczniki klatek i bajtów służą do pokazania czasu i rozmiaru.
+    /// Gameplay is being recorded; the frame and byte counters serve to show the time and size.
     pub recording: AtomicBool,
     pub rec_frames: AtomicU64,
     pub rec_bytes: AtomicU64,
-    /// Mikrofon jest włączony (domyślnie wyłączony – dopóki użytkownik go nie włączy, nic nie przechwytujemy).
+    /// The microphone is on (off by default: until the user turns it on, we capture nothing).
     pub mic_on: AtomicBool,
-    /// Poziom sygnału z mikrofonu ×1000 (wskaźnik w interfejsie).
+    /// Microphone signal level ×1000 (the indicator in the interface).
     pub mic_level: AtomicU32,
-    /// Wzmocnienie mikrofonu w tysięcznych (1000 = 100%).
+    /// Microphone gain in thousandths (1000 = 100%).
     pub mic_gain_milli: AtomicU32,
-    /// Przypisanie przycisków pada (zmieniane z ustawień, czytane co klatkę przez wątek emulacji).
+    /// Gamepad button assignment (changed in the settings, read every frame by the emulation thread).
     pub pad_map: Mutex<crate::input::PadMap>,
     pub frame: Mutex<Vec<u32>>,
     pub debug: Mutex<DebugData>,
@@ -243,24 +243,24 @@ pub enum Cmd {
     Reset,
     SaveState(u32),
     LoadState(u32),
-    /// Wróć do stanu sprzed ostatniego wczytania (np. po przypadkowym F9).
+    /// Go back to the state before the last load (e.g. after pressing F9 by accident).
     UndoLoad,
-    /// Nowa lista kodów z edytora (zastępuje poprzednią).
+    /// New list of codes from the editor (replaces the previous one).
     SetCheats(Vec<Cheat>),
-    /// Wróć do miejsca, w którym skończyła się poprzednia sesja.
+    /// Return to where the previous session ended.
     Resume,
     Screenshot(PathBuf),
     StepFrame,
-    /// Zaczyna nagrywanie do pliku AVI z powiększeniem obrazu N×.
+    /// Starts recording to an AVI file with the picture magnified N×.
     StartRecording(PathBuf, u32),
     StopRecording,
-    /// Włącza lub wyłącza mikrofon (jego dźwięk trafia tylko do nagrania).
+    /// Turns the microphone on or off (its sound goes only to the recording).
     SetMic(bool),
-    /// Czeka na drugą konsolę na tym porcie (kabel link przez TCP).
+    /// Waits for the other console on this port (link cable over TCP).
     LinkHost(u16),
-    /// Łączy się z hostem pod adresem `adres[:port]`.
+    /// Connects to a host at `address[:port]`.
     LinkJoin(String),
-    /// Zamyka lub anuluje połączenie.
+    /// Closes or cancels the connection.
     LinkStop,
     Quit,
 }
@@ -268,25 +268,25 @@ pub enum Cmd {
 pub enum Event {
     Started(Box<RomInfo>),
     Message(String),
-    /// Slot stanu zmienił zawartość (UI odświeża miniaturę).
+    /// A state slot has changed its contents (the UI refreshes the thumbnail).
     SlotChanged(u32),
     SaveWritten,
-    /// Nagranie zostało domknięte (także samoczynnie, np. po osiągnięciu limitu rozmiaru).
+    /// The recording has been closed (also by itself, e.g. after reaching the size limit).
     RecordingStopped(record::Summary),
     Link(LinkEvent),
-    /// Na padzie naciśnięto przycisk (interfejs sam rozstrzyga: przypisanie czy skrót).
+    /// A button was pressed on the gamepad (the interface decides: assignment or shortcut).
     PadPressed(input::PadButton),
 }
 
-/// Stan kabla połączeniowego raportowany do interfejsu.
+/// State of the link cable reported to the interface.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkEvent {
-    /// Host czeka na gościa na tym porcie.
+    /// The host waits for a guest on this port.
     Listening(u16),
     Connecting(String),
-    /// Połączono z (adres partnera, czy jesteśmy hostem).
+    /// Connected to (the partner's address, whether we are the host).
     Connected(String, bool),
-    /// Połączenie nie powstało albo się zerwało (powód).
+    /// The connection was not made or broke (reason).
     Lost(String),
     Closed,
 }
@@ -388,7 +388,7 @@ impl Notifier {
     }
 }
 
-/// Zamyka połączenie i anuluje oczekujące; konsola wraca do trybu „samotnej”.
+/// Closes the connection and cancels a pending one; the console goes back to "lone" mode.
 fn close_link(
     link: &mut Option<link::Link>,
     pending: &mut Option<link::Pending>,
@@ -399,8 +399,8 @@ fn close_link(
     gba.bus.link_enable(false);
 }
 
-/// Podpina rdzeń pod kabel (albo go odpina): włącza łącze i ustawia rolę – host jest „rodzicem”,
-/// klient „dzieckiem” (gry czytają to z bitu SI w SIOCNT).
+/// Plugs the core into the cable (or unplugs it): turns the link on and sets the role, where the host is the
+/// parent and the client the child (games read it from the SI bit in SIOCNT).
 fn apply_link(gba: &mut gba_core::Gba, link: Option<&link::Link>) {
     gba.bus.link_enable(link.is_some());
     gba.bus.link_set_child(link.is_some_and(|l| !l.is_host));
@@ -435,7 +435,7 @@ fn emulation_loop(
     let mut link_pending: Option<link::Pending> = None;
     let correction = video::ColorCorrection::new();
     let mut rewind = Rewind::new(REWIND_DEPTH);
-    // Migawka sprzed ostatniego wczytania stanu; zapis gry z tamtej chwili wraca razem z nią.
+    // Snapshot from before the last state load; the game save from that moment comes back with it.
     let mut undo_load: Option<Vec<u8>> = None;
 
     let mut samples = Vec::new();
@@ -456,14 +456,14 @@ fn emulation_loop(
     let (mut periods, mut last_publish) = (Vec::<u32>::new(), Instant::now());
 
     'main: loop {
-        // --- polecenia ---
-        // Zdarzenia pada przetwarzamy zawsze (także na pauzie), żeby ustawienia widziały wciśnięty przycisk.
+        // --- commands ---
+        // Gamepad events are always processed (also when paused), so that the settings see a pressed button.
         for b in pads.poll() {
             note.event(Event::PadPressed(b));
         }
         let held = sh.pad_map.lock().map_or(0, |m| pads.hotkeys(&m));
         if sh.pad_held.swap(held, Relaxed) != held {
-            // Na pauzie interfejs sam się nie odświeża, a ma zobaczyć zmianę.
+            // When paused the interface does not refresh by itself, and it has to see the change.
             sh.ctx.request_repaint();
         }
         let mut step_once = false;
@@ -556,8 +556,8 @@ fn emulation_loop(
                 }
                 Cmd::UndoLoad => {
                     if let Some(before) = undo_load.take() {
-                        // Gra mogła zapisać postęp już po wczytaniu, a cofnięcie nadpisze
-                        // `.sav` – dlatego najpierw odkładamy jego kopię.
+                        // The game may have saved progress after the load, and undoing will overwrite
+                        // the `.sav`, so we first put a copy of it aside.
                         store_save(
                             &mut gba,
                             &mut pending_save,
@@ -633,7 +633,7 @@ fn emulation_loop(
             cheats_applied = cheats_on;
         }
 
-        // --- emulacja jednej „porcji” ---
+        // --- emulating one batch ---
         let paused = sh.paused.load(Relaxed);
         if let Some(p) = &link_pending {
             match p.result.try_recv() {
@@ -654,21 +654,21 @@ fn emulation_loop(
                 Err(mpsc::TryRecvError::Disconnected) => link_pending = None,
             }
         }
-        // Z kablem obie konsole idą w lockstepie: bez turbo i przewijania.
+        // With the cable both consoles run in lockstep: no turbo and no rewinding.
         let linked = link.is_some();
-        let speed = if linked { 1 } else { sh.speed.load(Relaxed) }; // 0 = bez limitu
+        let speed = if linked { 1 } else { sh.speed.load(Relaxed) }; // 0 = no limit
         let turbo = speed != 1;
         let rewinding = !linked && sh.rewinding.load(Relaxed) && !rewind.is_empty();
         let mut emulated = 0;
         if rewinding {
             if let Some(state) = rewind.pop() {
                 gba.restore(&state);
-                gba.run_frame(); // bufor obrazu nie należy do stanu – jedna klatka odświeża ekran
+                gba.run_frame(); // the picture buffer is not part of the state; one frame refreshes the screen
                 emulated = 1;
             }
         } else if !paused || step_once {
             let pads_keys = sh.pad_map.lock().map_or(0, |m| pads.read(&m));
-            // Klawiatura ma pierwszeństwo przed gałką.
+            // The keyboard takes precedence over the stick.
             let (stick_x, stick_y) = pads.tilt();
             let pick = |keys: i16, stick: i16| if keys != 0 { keys } else { stick };
             let tilt_x = pick(sh.tilt_x.load(Relaxed), stick_x);
@@ -683,7 +683,7 @@ fn emulation_loop(
                     | pads_keys
                     | crate::script::keys_at(&machine.script, frame_no),
             );
-            // Turbo: kilka klatek na jeden obraz; bez limitu liczymy tyle, ile zmieści się w ~12 ms.
+            // Turbo: several frames per picture; without a limit we compute as many as fit in ~12 ms.
             let want = if paused { 1 } else { speed };
             let started = Instant::now();
             let mut n = 0;
@@ -695,7 +695,7 @@ fn emulation_loop(
                 } else {
                     n >= want.max(1)
                 };
-                // Obraz liczymy tylko dla ostatniej klatki porcji (reszta jest i tak niewidoczna).
+                // The picture is computed only for the last frame of the batch (the others are not visible anyway).
                 gba.set_skip_render(!last);
                 gba.run_frame();
                 if let Some(l) = &mut link {
@@ -727,11 +727,11 @@ fn emulation_loop(
         sh.total_frames.fetch_add(emulated as u64, Relaxed);
         sh.rewind_depth.store(rewind.len() as u32, Relaxed);
 
-        // --- dźwięk i tempo ---
+        // --- sound and pace ---
         samples.clear();
         gba.drain_audio(&mut samples);
-        // Nagrywamy tylko przy normalnej prędkości – w turbo, pauzie i przewijaniu obraz i dźwięk
-        // rozjechałyby się z czasem rzeczywistym. Dźwięk bierzemy sprzed regulacji głośności.
+        // We record only at normal speed: in turbo, pause and rewind the picture and sound
+        // would drift away from real time. The sound is taken from before the volume control.
         mic_chunk.clear();
         if let Some(m) = &mut mic {
             m.take_into(&mut mic_chunk);
@@ -754,25 +754,25 @@ fn emulation_loop(
                 a.clear();
             }
         }
-        // Tempo wyznacza dokładny zegar (59,73 Hz × mnożnik), a nie karta dźwiękowa: jej zegar
-        // potrafi odbiegać od deklarowanego, co spowalniałoby grę. Kolejką audio zarządza regulator
-        // częstotliwości po stronie urządzenia (patrz `audio.rs`).
+        // The pace is set by a precise clock (59.73 Hz × multiplier), not by the sound card: its clock
+        // can differ from the declared one, which would slow the game down. The audio queue is managed by the
+        // rate controller on the device side (see `audio.rs`).
         if speed == UNCAPPED && !paused {
             next_frame = Instant::now();
         } else {
-            // Porcja turbo ma `speed` klatek emulacji, a pokazujemy ją jako jeden obraz – więc
-            // trwa dokładnie jeden okres odświeżania (dawniej mnożyliśmy go przez `speed`, co
-            // dawało prędkość 1× niezależnie od ustawienia).
+            // A turbo batch has `speed` emulated frames and is shown as one picture, so it
+            // takes exactly one refresh period (multiplying it by `speed` would
+            // give 1× speed regardless of the setting).
             next_frame += FRAME_TIME;
             let now = Instant::now();
             if next_frame > now {
                 wait_until(next_frame);
             } else if now - next_frame > Duration::from_millis(100) {
-                next_frame = now; // długie opóźnienie (np. zawieszone okno): nie próbujemy nadrabiać
+                next_frame = now; // long delay (e.g. the window froze): we do not try to catch up
             }
         }
 
-        // --- obraz ---
+        // --- picture ---
         let raw = gba.framebuffer();
         let shown: &[u32] = if sh.blend.load(Relaxed) {
             video::blend(&prev_frame, raw, &mut blended);
@@ -834,7 +834,7 @@ fn emulation_loop(
             fps_since = Instant::now();
         }
 
-        // Zapis na dysk z opóźnieniem 0,5 s od ostatniej zmiany (gra często zapisuje wielokrotnie).
+        // Written to disk 0.5 s after the last change (games often save many times in a row).
         if let Some(save) = gba.take_save_if_dirty() {
             pending_save = Some((save, Instant::now()));
         }
@@ -853,7 +853,7 @@ fn emulation_loop(
         &note,
         false,
     );
-    // Po zapisie gry, żeby stan był od niego młodszy.
+    // After saving the game, so that the state is newer than the save.
     if keeps_resume_point(frame_no, resume_available(&machine.rom_path)) {
         let _ = std::fs::write(
             resume_thumb_path(&machine.rom_path),
@@ -863,7 +863,7 @@ fn emulation_loop(
     }
 }
 
-/// Domyka nagranie (jeśli trwa), zapisuje plik i powiadamia interfejs.
+/// Closes the recording (if there is one), writes the file and notifies the interface.
 fn finish_recording(recorder: &mut Option<Recorder>, sh: &Shared, note: &Notifier) {
     let Some(r) = recorder.take() else { return };
     sh.recording.store(false, Relaxed);
@@ -884,8 +884,8 @@ fn finish_recording(recorder: &mut Option<Recorder>, sh: &Shared, note: &Notifie
     }
 }
 
-/// Czeka do wskazanej chwili: usypia wątek na większość czasu, a ostatnią milisekundę czeka
-/// aktywnie, bo `sleep` na Windows bywa niedokładny o ułamek milisekundy.
+/// Waits until the given moment: puts the thread to sleep for most of the time and waits the last millisecond
+/// actively, because `sleep` on Windows can be off by a fraction of a millisecond.
 fn wait_until(deadline: Instant) {
     const SPIN: Duration = Duration::from_micros(1200);
     loop {
@@ -919,7 +919,7 @@ fn publish_debug(gba: &Gba, sh: &Shared) {
     d.io.extend_from_slice(v.io);
 }
 
-/// Miniatura 120×80 (RGB) – co drugi piksel w obu osiach.
+/// Thumbnail 120×80 (RGB): every other pixel on both axes.
 fn thumbnail(fb: &[u32]) -> Vec<u8> {
     let mut out = Vec::with_capacity(THUMB_W * THUMB_H * 3);
     for y in 0..THUMB_H {
@@ -985,17 +985,17 @@ mod tests {
                 .and_then(|f| f.set_modified(time))
                 .unwrap();
         };
-        assert!(!resume_available(&rom), "nie ma stanu");
+        assert!(!resume_available(&rom), "there is no state");
         at(&resume_path(&rom), 1000);
-        assert!(resume_available(&rom), "gra bez zapisu");
+        assert!(resume_available(&rom), "a game without a save");
         at(&dir.join("game.sav"), 900);
         assert!(resume_available(&rom));
         at(&dir.join("game.sav"), 2000);
-        assert!(!resume_available(&rom), "zapis nowszy niż stan");
-        assert!(keeps_resume_point(1, false), "nie ma czego stracić");
+        assert!(!resume_available(&rom), "the save is newer than the state");
+        assert!(keeps_resume_point(1, false), "there is nothing to lose");
         assert!(
             !keeps_resume_point(1, true),
-            "krótka sesja chroni stary punkt"
+            "a short session keeps the old point"
         );
         assert!(keeps_resume_point(RESUME_MIN_FRAMES, true));
         assert!(!keeps_resume_point(0, false));
@@ -1004,14 +1004,14 @@ mod tests {
 
     #[test]
     fn save_is_searched_under_other_emulator_extensions() {
-        let c = save_candidates(Path::new("gry/zelda.sav"));
+        let c = save_candidates(Path::new("games/zelda.sav"));
         assert_eq!(
             c[0],
-            PathBuf::from("gry/zelda.sav"),
+            PathBuf::from("games/zelda.sav"),
             "our own file takes precedence"
         );
-        assert!(c.contains(&PathBuf::from("gry/zelda.srm")));
-        assert!(c.contains(&PathBuf::from("gry/zelda.dsv")));
+        assert!(c.contains(&PathBuf::from("games/zelda.srm")));
+        assert!(c.contains(&PathBuf::from("games/zelda.dsv")));
     }
 
     #[test]
@@ -1030,14 +1030,14 @@ mod tests {
             kind: SaveKind::Flash128,
             kind_guessed: true,
         };
-        let text = describe_save_load(Path::new("zelda.srm"), ours, &nocash).expect("komunikat");
+        let text = describe_save_load(Path::new("zelda.srm"), ours, &nocash).expect("a message");
         assert!(
             text.contains("zelda.srm") && text.contains("No$GBA") && text.contains("Flash128"),
             "{text}"
         );
     }
 
-    /// ROM, który w kółko przepisuje rejestr przycisków do pierwszego bajtu SRAM.
+    /// A ROM that keeps copying the button register to the first byte of SRAM.
     fn keys_to_sram_rom() -> Vec<u8> {
         let code: [u32; 6] = [
             0xE3A0_0404, // mov r0, #0x04000000
@@ -1045,7 +1045,7 @@ mod tests {
             0xE280_0E13, // add r0, r0, #0x130
             0xE1D0_10B0, // ldrh r1, [r0]
             0xE5C2_1000, // strb r1, [r2]
-            0xEAFF_FFFC, // b do ldrh
+            0xEAFF_FFFC, // b to the ldrh
         ];
         let mut rom: Vec<u8> = code.iter().flat_map(|w| w.to_le_bytes()).collect();
         rom.resize(0x100, 0);
@@ -1083,30 +1083,34 @@ mod tests {
             ..Default::default()
         };
         let emu = EmuHandle::spawn(machine, false, eframe::egui::Context::default(), &config);
-        // Plik bywa przez chwilę pusty: wątek emulacji właśnie go zapisuje.
+        // The file is empty for a moment at times: the emulation thread is just writing it.
         let first_byte = |path: &Path| std::fs::read(path).ok()?.first().copied();
-        // Stan rejestru przycisków: bit skasowany = wciśnięty (A to bit 0, B to bit 1).
+        // State of the button register: bit cleared = pressed (A is bit 0, B is bit 1).
         let (a, b) = (0xFE, 0xFD);
 
         emu.shared.keys.store(1, Relaxed);
-        wait_for("zapis z A", || first_byte(&save_path) == Some(a));
+        wait_for("the save with A", || first_byte(&save_path) == Some(a));
         emu.send(Cmd::SaveState(1));
-        wait_for("plik stanu", || {
+        wait_for("the state file", || {
             std::fs::metadata(dir.join("game.ss1")).is_ok_and(|m| m.len() > 0)
         });
         emu.shared.keys.store(2, Relaxed);
-        wait_for("zapis z B", || first_byte(&save_path) == Some(b));
+        wait_for("the save with B", || first_byte(&save_path) == Some(b));
         assert!(!emu.shared.can_undo_load.load(Relaxed));
 
-        // Na pauzie, żeby gra nie nadpisała od razu tego, co przyniósł stan.
+        // Paused, so that the game does not immediately overwrite what the state brought.
         emu.shared.paused.store(true, Relaxed);
         emu.send(Cmd::LoadState(1));
-        wait_for("zapis ze stanu", || first_byte(&save_path) == Some(a));
+        wait_for("the save from the state", || {
+            first_byte(&save_path) == Some(a)
+        });
         assert!(emu.shared.can_undo_load.load(Relaxed));
 
         emu.send(Cmd::UndoLoad);
-        wait_for("zapis po cofnięciu", || first_byte(&save_path) == Some(b));
-        assert_eq!(first_byte(&backup_path(&save_path)), Some(a), "kopia");
+        wait_for("the save after undoing", || {
+            first_byte(&save_path) == Some(b)
+        });
+        assert_eq!(first_byte(&backup_path(&save_path)), Some(a), "backup copy");
         assert!(!emu.shared.can_undo_load.load(Relaxed));
 
         drop(emu);
@@ -1115,8 +1119,8 @@ mod tests {
 
     #[test]
     fn state_and_thumb_paths_sit_next_to_the_rom() {
-        let rom = Path::new("gry/zelda.gba");
-        assert_eq!(state_path(rom, 3), PathBuf::from("gry/zelda.ss3"));
-        assert_eq!(thumb_path(rom, 3), PathBuf::from("gry/zelda.ss3.rgb"));
+        let rom = Path::new("games/zelda.gba");
+        assert_eq!(state_path(rom, 3), PathBuf::from("games/zelda.ss3"));
+        assert_eq!(thumb_path(rom, 3), PathBuf::from("games/zelda.ss3.rgb"));
     }
 }

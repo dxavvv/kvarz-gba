@@ -1,16 +1,16 @@
-//! Plik rejestrów ARM7TDMI z bankowaniem per tryb.
+//! ARM7TDMI register file with banking by mode.
 //!
-//! Widoczne rejestry R0–R15 trzymamy w jednej tablicy `r`. Przy zmianie trybu
-//! zawartość R8–R14 jest zapisywana do „szuflad" starego banku, a z szuflad
-//! nowego banku ładowana z powrotem. Dzięki temu dostęp do rejestrów w
-//! gorącej ścieżce to zwykłe indeksowanie, bez `match` po trybie.
+//! The visible registers R0–R15 are kept in one array `r`. When the mode changes,
+//! R8–R14 are saved to the "drawers" of the old bank and loaded from the drawers
+//! of the new one. Access to registers on the
+//! hot path is therefore plain indexing, without a `match` on the mode.
 //!
-//! | Rejestr   | Zbankowany w                         |
+//! | Register  | Banked in                            |
 //! |-----------|--------------------------------------|
-//! | R0–R7     | nigdzie (wspólne)                    |
-//! | R8–R12    | tylko FIQ                            |
+//! | R0–R7     | nowhere (shared)                     |
+//! | R8–R12    | FIQ only                             |
 //! | R13, R14  | FIQ, IRQ, SVC, ABT, UND (User=Sys)   |
-//! | R15 (PC)  | nigdzie                              |
+//! | R15 (PC)  | nowhere                              |
 //! | SPSR      | FIQ, IRQ, SVC, ABT, UND              |
 
 use super::mode::{Bank, Mode};
@@ -23,24 +23,24 @@ pub const PC: usize = 15;
 
 #[derive(Clone, Debug)]
 pub struct Registers {
-    /// Rejestry widoczne w bieżącym trybie.
+    /// Registers visible in the current mode.
     r: [u32; 16],
     cpsr: Psr,
-    /// Cache trybu z `cpsr` – dzięki temu `mode()` nie może zawieść.
+    /// Cached mode from `cpsr`, so that `mode()` cannot fail.
     mode: Mode,
-    /// SPSR per bank. Wpis `Bank::User` jest nieużywany (User/System nie mają SPSR).
+    /// SPSR per bank. The `Bank::User` entry is unused (User/System have no SPSR).
     spsr: [Psr; Bank::COUNT],
-    /// Zapisane R13/R14 dla każdego banku. Wpis aktywnego banku jest nieaktualny
-    /// (żywe wartości są w `r`) – aktualizujemy go przy opuszczaniu banku.
+    /// Saved R13/R14 for every bank. The entry of the active bank is out of date
+    /// (the live values are in `r`); it is updated when leaving the bank.
     sp_lr: [[u32; 2]; Bank::COUNT],
-    /// R8–R12 trybów nie-FIQ, odłożone na czas pracy w FIQ.
+    /// R8–R12 of the non-FIQ modes, put aside while in FIQ.
     hi_regs_usr: [u32; 5],
-    /// R8–R12 trybu FIQ, odłożone na czas pracy w innych trybach.
+    /// R8–R12 of FIQ mode, put aside while in other modes.
     hi_regs_fiq: [u32; 5],
 }
 
 impl Registers {
-    /// Stan po resecie sprzętowym: tryb Supervisor, I=1, F=1, T=0, PC=0.
+    /// State after a hardware reset: Supervisor mode, I=1, F=1, T=0, PC=0.
     pub fn new() -> Self {
         let mode = Mode::Supervisor;
         Self {
@@ -54,9 +54,9 @@ impl Registers {
         }
     }
 
-    // ---- rejestry ogólne ------------------------------------------------
+    // ---- general registers ------------------------------------------------
 
-    /// Odczyt `Rn` w bieżącym trybie. `n` to 4-bitowe pole z instrukcji (0..=15).
+    /// Reads `Rn` in the current mode. `n` is the 4-bit field of the instruction (0..=15).
     #[inline]
     pub fn get(&self, n: usize) -> u32 {
         self.r[n]
@@ -80,8 +80,8 @@ impl Registers {
         self.r[LR]
     }
 
-    /// Odczyt rejestru **trybu User** niezależnie od bieżącego trybu
-    /// (potrzebne dla `LDM/STM` z `^` bez PC).
+    /// Reads a **User mode** register regardless of the current mode
+    /// (needed for `LDM/STM` with `^` without PC).
     pub fn get_user(&self, n: usize) -> u32 {
         match (n, self.mode.bank()) {
             (8..=12, Bank::Fiq) => self.hi_regs_usr[n - 8],
@@ -91,7 +91,7 @@ impl Registers {
         }
     }
 
-    /// Zapis rejestru **trybu User** niezależnie od bieżącego trybu.
+    /// Writes a **User mode** register regardless of the current mode.
     pub fn set_user(&mut self, n: usize, value: u32) {
         match (n, self.mode.bank()) {
             (8..=12, Bank::Fiq) => self.hi_regs_usr[n - 8] = value,
@@ -130,19 +130,19 @@ impl Registers {
         self.cpsr.set_v(v);
     }
 
-    /// Kopiuje z `p` tylko flagi NZCV (szybka ścieżka dla instrukcji ALU).
+    /// Copies only the NZCV flags from `p` (fast path for ALU instructions).
     #[inline]
     pub fn set_cpsr_flags(&mut self, p: Psr) {
         const MASK: u32 = 0xF000_0000;
         self.cpsr = Psr::new((self.cpsr.bits() & !MASK) | (p.bits() & MASK));
     }
 
-    /// Zapisuje cały CPSR, w tym przełącza bank rejestrów, jeśli zmienił się tryb.
+    /// Writes the whole CPSR, switching the register bank if the mode has changed.
     ///
-    /// Decyzja sprzętowa: nieprawidłowy kod trybu (np. 0x00) daje na ARM7TDMI
-    /// zachowanie nieokreślone. Tu zachowujemy dotychczasowy tryb, a resztę
-    /// bitów zapisujemy – emulator nigdy nie wpada w stan, w którym nie wiadomo,
-    /// który bank jest aktywny.
+    /// Hardware decision: an invalid mode code (e.g. 0x00) gives undefined
+    /// behaviour on the ARM7TDMI. Here we keep the previous mode and write the
+    /// remaining bits, so the emulator never enters a state in which it is unclear
+    /// which bank is active.
     pub fn set_cpsr(&mut self, value: u32) {
         let new_mode = Mode::from_bits(value).unwrap_or(self.mode);
         self.switch_bank(new_mode);
@@ -150,11 +150,11 @@ impl Registers {
         self.cpsr = Psr::new((value & !Psr::MODE_MASK) | new_mode.bits());
     }
 
-    /// SPSR bieżącego trybu.
+    /// SPSR of the current mode.
     ///
-    /// W User/System SPSR nie istnieje (odczyt jest „unpredictable"). Zwracamy
-    /// wtedy CPSR – tak robi większość emulatorów i zachowuje to sensowny
-    /// wynik dla `MRS Rd, SPSR` w złym trybie.
+    /// In User/System there is no SPSR (reading it is "unpredictable"). We then return
+    /// CPSR, as most emulators do, which keeps a sensible
+    /// result for `MRS Rd, SPSR` in the wrong mode.
     pub fn spsr(&self) -> Psr {
         if self.mode.has_spsr() {
             self.spsr[self.mode.bank().index()]
@@ -163,15 +163,15 @@ impl Registers {
         }
     }
 
-    /// Zapis SPSR bieżącego trybu; w User/System ignorowany.
+    /// Writes the SPSR of the current mode; ignored in User/System.
     pub fn set_spsr(&mut self, value: u32) {
         if self.mode.has_spsr() {
             self.spsr[self.mode.bank().index()] = Psr::new(value);
         }
     }
 
-    /// `CPSR := SPSR` (powrót z wyjątku: `MOVS PC, LR`, `SUBS PC, LR, #4`, `LDM ^`).
-    /// W User/System nic nie robi.
+    /// `CPSR := SPSR` (return from an exception: `MOVS PC, LR`, `SUBS PC, LR, #4`, `LDM ^`).
+    /// Does nothing in User/System.
     pub fn restore_cpsr_from_spsr(&mut self) {
         if self.mode.has_spsr() {
             let saved = self.spsr();
@@ -179,9 +179,9 @@ impl Registers {
         }
     }
 
-    // ---- wewnętrzne -----------------------------------------------------
+    // ---- internal -----------------------------------------------------
 
-    /// Przenosi żywe R8–R14 do szuflad starego banku i ładuje szuflady nowego.
+    /// Moves the live R8–R14 to the drawers of the old bank and loads the drawers of the new one.
     fn switch_bank(&mut self, new_mode: Mode) {
         let old = self.mode.bank();
         let new = new_mode.bank();
@@ -193,8 +193,8 @@ impl Registers {
         self.sp_lr[old.index()] = [self.r[SP], self.r[LR]];
         [self.r[SP], self.r[LR]] = self.sp_lr[new.index()];
 
-        // R8–R12 różnią się tylko dla FIQ; przy zmianie banku
-        // dokładnie jeden z (old, new) może być FIQ.
+        // R8–R12 differ only for FIQ; on a bank change
+        // at most one of (old, new) can be FIQ.
         if old == Bank::Fiq {
             self.hi_regs_fiq.copy_from_slice(&self.r[8..13]);
             self.r[8..13].copy_from_slice(&self.hi_regs_usr);
@@ -292,7 +292,7 @@ mod tests {
             r.set(SP, 0xA000 + k as u32);
             r.set(LR, 0xB000 + k as u32);
         }
-        // Drugi obieg: każdy tryb ma zachować własne wartości.
+        // Second round: every mode should keep its own values.
         for (k, m) in modes.iter().enumerate() {
             r.set_cpsr(m.bits());
             assert_eq!(r.sp(), 0xA000 + k as u32, "SP w {m:?}");
@@ -319,17 +319,17 @@ mod tests {
         for i in 8..=12 {
             r.set(i, 0xF00 + i as u32);
         }
-        // IRQ widzi rejestry „zwykłe", nie FIQ-owe.
+        // IRQ sees the "ordinary" registers, not the FIQ ones.
         r.set_cpsr(Mode::Irq.bits());
         for i in 8..=12 {
             assert_eq!(r.get(i), i as u32);
         }
-        // Powrót do FIQ przywraca FIQ-owe.
+        // Returning to FIQ restores the FIQ ones.
         r.set_cpsr(Mode::Fiq.bits());
         for i in 8..=12 {
             assert_eq!(r.get(i), 0xF00 + i as u32);
         }
-        // FIQ -> System bezpośrednio też.
+        // FIQ -> System directly as well.
         r.set_cpsr(Mode::System.bits());
         for i in 8..=12 {
             assert_eq!(r.get(i), i as u32);
@@ -363,7 +363,7 @@ mod tests {
         r.set_cpsr(Mode::Supervisor.bits());
         assert_eq!(r.spsr().bits(), 0x1000_0010);
 
-        // User/System: zapis ignorowany, odczyt zwraca CPSR.
+        // User/System: writes are ignored, reads return CPSR.
         r.set_cpsr(Mode::System.bits());
         r.set_spsr(0xDEAD_BEEF);
         assert_eq!(r.spsr(), r.cpsr());
@@ -375,7 +375,7 @@ mod tests {
     fn set_cpsr_with_invalid_mode_keeps_current_mode() {
         let mut r = regs_in(Mode::Irq);
         r.set(SP, 0x42);
-        r.set_cpsr(0xF000_0000); // tryb 0b00000 = nieprawidłowy
+        r.set_cpsr(0xF000_0000); // mode 0b00000 = invalid
         assert_eq!(r.mode(), Mode::Irq);
         assert_eq!(r.sp(), 0x42);
         assert_eq!(r.cpsr().bits(), 0xF000_0000 | Mode::Irq.bits());
@@ -395,13 +395,13 @@ mod tests {
         let mut r = regs_in(Mode::System);
         r.set(SP, 0x0300_7F00);
         r.set(LR, 0x0800_0100);
-        // „Wejście w IRQ": SPSR_irq := CPSR, potem zmiana trybu.
+        // "Entering an IRQ": SPSR_irq := CPSR, then the mode change.
         let saved = r.cpsr().bits();
         r.set_cpsr(Mode::Irq.bits() | Psr::I);
         r.set_spsr(saved);
         assert_eq!(r.mode(), Mode::Irq);
         assert_ne!(r.sp(), 0x0300_7F00);
-        // „Powrót": CPSR := SPSR_irq.
+        // "Return": CPSR := SPSR_irq.
         r.restore_cpsr_from_spsr();
         assert_eq!(r.mode(), Mode::System);
         assert_eq!(r.sp(), 0x0300_7F00);
@@ -423,23 +423,23 @@ mod tests {
         r.set(LR, 0x222);
         r.set(9, 0x999);
 
-        // Z IRQ: SP/LR usera są w szufladzie, R9 jest wspólny.
+        // From IRQ: the user's SP/LR are in the drawer, R9 is shared.
         r.set_cpsr(Mode::Irq.bits());
         assert_eq!(r.get_user(SP), 0x111);
         assert_eq!(r.get_user(LR), 0x222);
         assert_eq!(r.get_user(9), 0x999);
         r.set_user(SP, 0x333);
         assert_eq!(r.get_user(SP), 0x333);
-        assert_ne!(r.sp(), 0x333, "zapis user-bank nie może ruszyć SP_irq");
+        assert_ne!(r.sp(), 0x333, "a user-bank write must not touch SP_irq");
 
-        // Z FIQ: R8–R12 usera są w szufladzie.
+        // From FIQ: the user's R8–R12 are in the drawer.
         r.set_cpsr(Mode::Fiq.bits());
         r.set(9, 0xF9);
         assert_eq!(r.get_user(9), 0x999);
         r.set_user(9, 0x888);
         assert_eq!(r.get(9), 0xF9);
 
-        // Powrót do User widzi zapisane wartości.
+        // Returning to User sees the values written.
         r.set_cpsr(Mode::User.bits());
         assert_eq!((r.sp(), r.get(9)), (0x333, 0x888));
     }

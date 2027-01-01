@@ -1,24 +1,24 @@
-//! PPU: renderer linia-po-linii (tryby 0–5, sprity, okna, alpha/jasność).
+//! PPU: line-by-line renderer (modes 0–5, sprites, windows, alpha/brightness).
 //!
-//! Struktura nie zna magistrali: rejestry I/O i pamięci wideo dostaje jako
-//! wycinki bajtów w momencie renderowania linii (na początku HBlank).
+//! The structure does not know the bus: it receives I/O registers and video memory as
+//! byte slices when a line is rendered (at the beginning of HBlank).
 
 use crate::state::{Snapshot, StateReader, StateWriter};
 
 pub const WIDTH: usize = 240;
 pub const HEIGHT: usize = 160;
-/// Cykli na linię: 1006 do początku HBlanku (flaga HBlank, przerwanie i DMA HBlank startują
-/// w cyklu 1006 – 240 pikseli × 4 cykle = 960 plus 46 cykli opóźnienia kompozycji) i 226 w HBlanku.
+/// Cycles per line: 1006 until the beginning of HBlank (the HBlank flag, interrupt and HBlank DMA start
+/// in cycle 1006: 240 pixels × 4 cycles = 960 plus 46 cycles of composition delay) and 226 in HBlank.
 pub const CYCLES_VISIBLE: u32 = 1006;
 pub const CYCLES_LINE: u32 = 1232;
-/// Opóźnienie (w cyklach) od początku linii do wyjścia pierwszego piksela z kompozytora.
+/// Delay (in cycles) from the beginning of a line until the first pixel leaves the compositor.
 pub const PIXEL_DELAY: u32 = 46;
 pub const LINES_TOTAL: u16 = 228;
 
-/// Wartość „przezroczystego" piksela w buforach warstw (bit 15 nie jest używany przez kolor).
+/// Value of a "transparent" pixel in the layer buffers (bit 15 is not used by the colour).
 const TRANSPARENT: u16 = 0x8000;
 
-// offsety rejestrów I/O
+// offsets of the I/O registers
 const DISPCNT: usize = 0x00;
 const BG0CNT: usize = 0x08;
 const BG0HOFS: usize = 0x10;
@@ -36,7 +36,7 @@ fn io16(io: &[u8], off: usize) -> u16 {
     u16::from_le_bytes([io[off], io[off + 1]])
 }
 
-/// 28-bitowa liczba ze znakiem (rejestry BGxX/BGxY).
+/// 28-bit signed number (registers BGxX/BGxY).
 #[inline]
 fn sext28(v: u32) -> i32 {
     ((v << 4) as i32) >> 4
@@ -47,7 +47,7 @@ fn io32(io: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([io[off], io[off + 1], io[off + 2], io[off + 3]])
 }
 
-/// Adres w 96 KiB VRAM: 0x18000..0x1FFFF jest lustrem 0x10000..0x17FFF.
+/// Address within the 96 KiB of VRAM: 0x18000..0x1FFFF mirrors 0x10000..0x17FFF.
 #[inline]
 fn vram_index(addr: usize) -> usize {
     let a = addr & 0x1_FFFF;
@@ -81,18 +81,18 @@ fn to_rgb(c: u16) -> u32 {
     (expand(c) << 16) | (expand(c >> 5) << 8) | expand(c >> 10)
 }
 
-/// Sprity wyrenderowane do jednej linii.
+/// Sprites rendered for one line.
 struct ObjLine {
-    /// Indeks w palecie (256..511) nieprzezroczystego piksela; 0 = brak piksela.
+    /// Palette index (256..511) of an opaque pixel; 0 = no pixel.
     idx: [u16; WIDTH],
     prio: [u8; WIDTH],
-    /// Piksel pochodzi od sprite'a z mozaiką (także przezroczysty piksel takiego sprite'a ustawia flagę).
+    /// The pixel comes from a sprite with mosaic (a transparent pixel of such a sprite sets the flag too).
     mosaic: [bool; WIDTH],
     semi: [bool; WIDTH],
     window: [bool; WIDTH],
 }
 
-/// Piksel sprite'a po zatrzasku mozaiki poziomej (trzymany między fragmentami linii).
+/// Sprite pixel after the horizontal mosaic latch (kept between fragments of a line).
 #[derive(Clone, Copy, Default)]
 struct ObjPixel {
     idx: u16,
@@ -102,42 +102,42 @@ struct ObjPixel {
 }
 
 pub struct Ppu {
-    /// Klatka w formacie 0x00RRGGBB, `WIDTH * HEIGHT` pikseli.
+    /// The frame as 0x00RRGGBB, `WIDTH * HEIGHT` pixels.
     pub framebuffer: Vec<u32>,
     pub vcount: u16,
-    /// Cykl w obrębie bieżącej linii (0..1232).
+    /// Cycle within the current line (0..1232).
     pub cycle: u32,
     pub hblank: bool,
-    /// Wewnętrzne punkty odniesienia BG2/BG3 na początku bieżącej linii (24.8, ze znakiem).
+    /// Internal reference points of BG2/BG3 at the beginning of the current line (24.8, signed).
     ref_x: [i32; 2],
     ref_y: [i32; 2],
-    /// Zapis do BGxX/BGxY od ostatniego przeładowania: wartość z rejestru zastąpi punkt odniesienia
-    /// na początku następnej linii (zamiast dodania PB/PD).
+    /// Write to BGxX/BGxY since the last reload: the register value will replace the reference point
+    /// at the beginning of the next line (instead of adding PB/PD).
     ref_x_written: [bool; 2],
     ref_y_written: [bool; 2],
-    /// Ile pikseli bieżącej linii jest już w `framebuffer` (renderowanie „na żądanie" w trakcie linii).
+    /// How many pixels of the current line are already in `framebuffer` (rendering "on demand" mid-line).
     x_done: usize,
-    /// Bieżące położenie w teksturze dla BG2/BG3, przesuwane o PA/PC z każdym pikselem.
+    /// Current position in the texture for BG2/BG3, advanced by PA/PC with every pixel.
     walk: [Walker; 2],
-    /// DISPCNT „zatrzaśnięty" co linię w cyklu 40 (3-elementowy rejestr przesuwny): bity włączenia
-    /// teł działają dopiero po ~2 liniach od zapisu, a wyłączenie – natychmiast
-    /// (nba hw-test: ppu/dispcnt-latch; to samo robi NanoBoyAdvance).
+    /// DISPCNT "latched" every line in cycle 40 (a 3-element shift register): bits that enable
+    /// backgrounds take effect only ~2 lines after the write, and disabling is immediate
+    /// (nba hw-test: ppu/dispcnt-latch; NanoBoyAdvance does the same).
     dispcnt_latch: [u16; 3],
-    /// Maska diagnostyczna warstw (bity 8–12 jak w DISPCNT): wyłączone bity ukrywają BG0–3 i OBJ.
-    /// Domyślnie wszystkie włączone; nie wchodzi w stan zapisu.
+    /// Diagnostic layer mask (bits 8–12 as in DISPCNT): cleared bits hide BG0–3 and OBJ.
+    /// All enabled by default; not part of the save state.
     pub layer_mask: u16,
-    /// Pomija rysowanie pikseli (turbo: wyświetlamy co N-tą klatkę). Nie wchodzi w stan zapisu.
+    /// Skips drawing pixels (turbo: only every N-th frame is shown). Not part of the save state.
     pub skip_render: bool,
-    /// Ostatni zatrzaśnięty piksel OBJ dla mozaiki poziomej.
+    /// The last latched OBJ pixel for horizontal mosaic.
     obj_latch: ObjPixel,
 }
 
-/// Stan chodzenia po teksturze afinicznej w obrębie linii.
+/// State of walking through the affine texture within a line.
 #[derive(Clone, Copy, Default)]
 struct Walker {
     x: i32,
     y: i32,
-    /// Próbka z początku bloku mozaiki.
+    /// Sample from the beginning of the mosaic block.
     hold_x: i32,
     hold_y: i32,
 }
@@ -168,10 +168,10 @@ impl Ppu {
         }
     }
 
-    /// Cykl linii, w którym DISPCNT jest zatrzaskiwany.
+    /// Line cycle in which DISPCNT is latched.
     pub const LATCH_CYCLE: u32 = 40;
 
-    /// Przesuwa rejestr zatrzasku DISPCNT i wpisuje bieżącą wartość.
+    /// Shifts the DISPCNT latch register and inserts the current value.
     pub fn latch_dispcnt(&mut self, io: &[u8]) {
         self.dispcnt_latch = [
             self.dispcnt_latch[1],
@@ -180,13 +180,13 @@ impl Ppu {
         ];
     }
 
-    /// Początek nowej linii: nic jeszcze nie narysowano.
+    /// Beginning of a new line: nothing has been drawn yet.
     pub fn begin_line(&mut self) {
         self.x_done = 0;
     }
 
-    /// Ile pikseli bieżącej linii ma już ustalony wygląd w cyklu `cycle` (piksel `p` wychodzi
-    /// z kompozytora w cyklu `PIXEL_DELAY + 4p`).
+    /// How many pixels of the current line have a settled look in cycle `cycle` (pixel `p` leaves
+    /// the compositor in cycle `PIXEL_DELAY + 4p`).
     pub fn pixels_ready(cycle: u32) -> usize {
         if cycle <= PIXEL_DELAY {
             0
@@ -195,7 +195,7 @@ impl Ppu {
         }
     }
 
-    /// Zapis do BGxX (`y == false`) albo BGxY dla BG2 (`k = 0`) lub BG3 (`k = 1`).
+    /// Write to BGxX (`y == false`) or BGxY for BG2 (`k = 0`) or BG3 (`k = 1`).
     pub fn ref_written(&mut self, k: usize, y: bool) {
         if y {
             self.ref_y_written[k] = true
@@ -204,7 +204,7 @@ impl Ppu {
         }
     }
 
-    /// Kopiuje punkty odniesienia z rejestrów (początek klatki i każdy zapis do BGxX/Y).
+    /// Copies the reference points from the registers (beginning of a frame and every write to BGxX/Y).
     pub fn latch_refs(&mut self, io: &[u8]) {
         for i in 0..2 {
             self.ref_x[i] = sext28(io32(io, 0x28 + i * 0x10));
@@ -214,14 +214,14 @@ impl Ppu {
         self.ref_y_written = [false; 2];
     }
 
-    /// Koniec linii (zatrzask przed początkiem następnej – pomiary hw-test: ppu/bgx, ppu/bgpd): punkt odniesienia następnej linii to albo świeżo
-    /// zapisana wartość rejestru, albo poprzedni punkt przesunięty o PB/PD.
+    /// End of a line (latched before the next one begins; hw-test measurements: ppu/bgx, ppu/bgpd): the reference
+    /// point of the next line is either a freshly written register value or the previous point moved by PB/PD.
     pub fn advance_refs(&mut self, io: &[u8]) {
         let dispcnt = io16(io, DISPCNT);
         let enabled = self.dispcnt_latch[0] & dispcnt;
         for i in 0..2 {
-            // PB/PD dochodzą tylko, gdy tryb używa tego tła afinicznego i jest ono (zatrzaśnięcie
-            // + bieżący DISPCNT) włączone – potwierdzone na sprzęcie przez autora NanoBoyAdvance.
+            // PB/PD are added only when the mode uses this affine background and it is enabled (the latch
+            // + current DISPCNT), as confirmed on hardware by the author of NanoBoyAdvance.
             let uses_bg = match dispcnt & 7 {
                 1 | 3..=5 => i == 0,
                 2 => true,
@@ -251,15 +251,15 @@ impl Ppu {
         self.ref_y_written = [false; 2];
     }
 
-    /// Renderuje całą linię `self.vcount` od zera (używane głównie w testach).
+    /// Renders the whole line `self.vcount` from scratch (used mainly in tests).
     pub fn render_scanline(&mut self, io: &[u8], pal: &[u8], vram: &[u8], oam: &[u8]) {
         self.x_done = 0;
         self.render_span(WIDTH, io, pal, vram, oam);
     }
 
-    /// Dorysowuje piksele bieżącej linii od `x_done` do `x_end` (bez tego pikseli) stanem
-    /// rejestrów i pamięci z tej chwili. Wołane przed każdą zmianą stanu widoczną dla PPU
-    /// w trakcie linii oraz na początku HBlanku (dokończenie linii).
+    /// Draws the pixels of the current line from `x_done` to `x_end` (exclusive) with the state
+    /// of registers and memory at this moment. Called before every state change visible to the PPU
+    /// mid-line and at the beginning of HBlank (to finish the line).
     pub fn render_span(
         &mut self,
         mut x_end: usize,
@@ -274,7 +274,7 @@ impl Ppu {
         }
         let green_swap = io[2] & 1 != 0;
         if green_swap {
-            x_end &= !1; // zamiana zieleni działa na pary pikseli – kończymy tylko całe pary
+            x_end &= !1; // green swap works on pairs of pixels, so only whole pairs are finished
         }
         let x0 = self.x_done;
         if x_end <= x0 {
@@ -283,12 +283,12 @@ impl Ppu {
         let x1 = x_end;
         self.x_done = x1;
         if self.skip_render {
-            return; // klatka przeznaczona do pominięcia (turbo): stan linii idzie dalej, pikseli nie liczymy
+            return; // a frame to be skipped (turbo): the line state goes on, pixels are not computed
         }
 
         let dispcnt = io16(io, DISPCNT);
 
-        // Wędrowanie po teksturze afinicznej odbywa się niezależnie od tego, czy BG jest włączone.
+        // Walking through the affine texture happens whether or not the background is enabled.
         let mut coords = [[(0i32, 0i32); WIDTH]; 2];
         for k in 0..2 {
             let (pa, pb, pc, pd) = affine_params(io, k);
@@ -381,8 +381,8 @@ impl Ppu {
             obj_enabled,
         );
 
-        // Nieudokumentowany rejestr 0x04000002 bit 0 („green swap"): sąsiednie piksele
-        // zamieniają się składową zieloną (nba hw-test: ppu/greenswap).
+        // Undocumented register 0x04000002 bit 0 ("green swap"): neighbouring pixels
+        // swap their green component (nba hw-test: ppu/greenswap).
         if green_swap {
             let (pairs, _) = self.framebuffer[y * WIDTH + x0..y * WIDTH + x1].as_chunks_mut::<2>();
             for [a, b] in pairs {
@@ -393,7 +393,7 @@ impl Ppu {
         }
     }
 
-    // ---- kompozycja ---------------------------------------------------------------
+    // ---- composition ---------------------------------------------------------------
 
     #[allow(clippy::too_many_arguments)]
     fn compose(
@@ -442,8 +442,8 @@ impl Ppu {
         let mut latch = self.obj_latch;
         let row = &mut self.framebuffer[y * WIDTH..(y + 1) * WIDTH];
         for (x, out) in row.iter_mut().enumerate().take(x1).skip(x0) {
-            // Mozaika pozioma OBJ działa na gotowej linii sprite'ów: pierwszy piksel bloku jest
-            // trzymany, chyba że pojawi się piksel bez mozaiki albo mozaikowy o wyższym priorytecie.
+            // Horizontal OBJ mosaic works on the finished line of sprites: the first pixel of a block is
+            // held unless a pixel without mosaic, or a mosaic pixel of higher priority, appears.
             let cur = if obj_enabled {
                 ObjPixel {
                     idx: obj.idx[x],
@@ -470,7 +470,7 @@ impl Ppu {
                 winout & 0x3F
             };
 
-            // Dwie najwyższe nieprzezroczyste warstwy: (kolor, id warstwy 0-3 BG, 4 OBJ, 5 backdrop).
+            // The two topmost opaque layers: (colour, layer id 0-3 BG, 4 OBJ, 5 backdrop).
             let mut found: [(u16, u16); 2] = [(backdrop, 5); 2];
             let mut n = 0;
             'search: for prio in 0..4u8 {
@@ -521,9 +521,9 @@ impl Ppu {
     }
 }
 
-// ---- tła afiniczne i bitmapowe --------------------------------------------------
+// ---- affine and bitmap backgrounds --------------------------------------------------
 
-/// Tło afiniczne (tryby 1 i 2). `coords` to współrzędne w teksturze (całkowite) dla kolejnych pikseli.
+/// Affine background (modes 1 and 2). `coords` are texture coordinates (integers) of consecutive pixels.
 #[allow(clippy::too_many_arguments)]
 fn render_affine_bg(
     io: &[u8],
@@ -558,7 +558,7 @@ fn render_affine_bg(
     }
 }
 
-/// Tryby 3, 4, 5: BG2 jako bitmapa (z transformacją afiniczną).
+/// Modes 3, 4, 5: BG2 as a bitmap (with an affine transformation).
 #[allow(clippy::too_many_arguments)]
 fn render_bitmap_bg(
     pal: &[u8],
@@ -613,22 +613,22 @@ fn fade(c: u16, evy: u32, brighten: bool) -> u16 {
     ch(0) | (ch(5) << 5) | (ch(10) << 10)
 }
 
-/// Macierz afiniczna BG2 (k = 0) lub BG3 (k = 1): (PA, PB, PC, PD) jako liczby 8.8 ze znakiem.
+/// Affine matrix of BG2 (k = 0) or BG3 (k = 1): (PA, PB, PC, PD) as signed 8.8 numbers.
 fn affine_params(io: &[u8], k: usize) -> (i32, i32, i32, i32) {
     let g = |o: usize| io16(io, BG2PA + k * 0x10 + o) as i16 as i32;
     (g(0), g(2), g(4), g(6))
 }
 
-/// Mozaika (rejestr MOSAIC): zaokrągla współrzędne ekranu w dół do początku bloku.
+/// Mosaic (MOSAIC register): rounds screen coordinates down to the beginning of the block.
 #[derive(Clone, Copy)]
 struct Mosaic {
     h: usize,
-    /// Linia względem początku bloku pionowego (o ile linii cofamy punkt odniesienia).
+    /// Line relative to the beginning of the vertical block (how many lines the reference point goes back).
     line_in_block: usize,
 }
 
 impl Mosaic {
-    /// Mozaika teł. `enabled` pochodzi z bitu 6 BGxCNT; bez niej rozmiar bloku to 1×1.
+    /// Background mosaic. `enabled` comes from bit 6 of BGxCNT; without it the block size is 1×1.
     fn bg(io: &[u8], enabled: bool, y: usize) -> Self {
         let m = io16(io, MOSAIC) as usize;
         let (h, v) = if enabled {
@@ -647,7 +647,7 @@ impl Mosaic {
         x - x % self.h
     }
 
-    /// Punkt odniesienia pierwszej linii bloku: cofamy o `line_in_block` kroków PB/PD.
+    /// Reference point of the first line of the block: go back `line_in_block` steps of PB/PD.
     fn adjust_ref(&self, x: i32, y: i32, pb: i32, pd: i32) -> (i32, i32) {
         let n = self.line_in_block as i32;
         (
@@ -657,7 +657,7 @@ impl Mosaic {
     }
 }
 
-// ---- tła tekstowe -----------------------------------------------------------------
+// ---- text backgrounds -----------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
 fn render_text_bg(
@@ -728,9 +728,9 @@ fn render_text_bg(
     }
 }
 
-// ---- sprity -------------------------------------------------------------------------
+// ---- sprites ------------------------------------------------------------------------
 
-/// Rozmiary sprite'ów [kształt][rozmiar] jako (szerokość, wysokość).
+/// Sprite sizes [shape][size] as (width, height).
 const OBJ_SIZES: [[(i32, i32); 4]; 3] = [
     [(8, 8), (16, 16), (32, 32), (64, 64)],
     [(16, 8), (32, 8), (32, 16), (64, 32)],
@@ -771,7 +771,7 @@ fn render_sprites(
         let affine = a0 & 0x100 != 0;
         let double = affine && a0 & 0x200 != 0;
         if !affine && a0 & 0x200 != 0 {
-            continue; // sprite wyłączony
+            continue; // sprite disabled
         }
         let obj_mode = (a0 >> 10) & 3;
         if obj_mode == 3 {
@@ -784,13 +784,13 @@ fn render_sprites(
         let (w, h) = OBJ_SIZES[shape][(a1 >> 14) as usize];
         let (bw, bh) = if double { (w * 2, h * 2) } else { (w, h) };
 
-        // Mozaika sprite'a: linia próbkowana jest z początku bloku pionowego.
+        // Sprite mosaic: the line is sampled from the beginning of the vertical block.
         let mosaic = a0 & 0x1000 != 0;
         let rel_y = (y as i32 - (a0 & 0xFF) as i32) & 0xFF;
         if rel_y >= bh {
             continue;
         }
-        // Mozaika pionowa cofa linię o położenie w bloku, ale nie wyżej niż do górnej krawędzi sprite'a.
+        // Vertical mosaic moves the line back by its position in the block, but not above the sprite's top edge.
         let dy = if mosaic {
             (rel_y - (y % obj_mv) as i32).max(0)
         } else {
@@ -853,11 +853,11 @@ fn render_sprites(
             let x = screen_x as usize;
             let opaque = idx != 0;
             if obj_mode == 2 && opaque {
-                line.window[x] = true; // piksel okna OBJ: nie zmienia koloru ani priorytetu
+                line.window[x] = true; // OBJ window pixel: changes neither colour nor priority
                 continue;
             }
-            // Przezroczysty piksel też aktualizuje priorytet i flagę mozaiki (jak na sprzęcie),
-            // o ile wygrywa priorytetem albo miejsce jest puste.
+            // A transparent pixel also updates the priority and the mosaic flag (as on hardware),
+            // provided it wins by priority or the place is empty.
             if prio < line.prio[x] || line.idx[x] == 0 {
                 if opaque {
                     line.idx[x] = (256 + if color256 { idx } else { palbank * 16 + idx }) as u16;
@@ -872,7 +872,7 @@ fn render_sprites(
 }
 
 impl Snapshot for Ppu {
-    /// Bufor klatki nie jest częścią stanu – każda linia jest renderowana od nowa.
+    /// The framebuffer is not part of the state: every line is rendered anew.
     fn save(&self, w: &mut StateWriter) {
         w.u16(self.vcount);
         w.u32(self.cycle);
@@ -898,7 +898,7 @@ impl Snapshot for Ppu {
             .iter_mut()
             .chain(&mut self.ref_y_written)
             .for_each(|b| *b = r.bool());
-        self.x_done = 0; // linię w toku rysujemy od nowa (bufor klatki nie jest częścią stanu)
+        self.x_done = 0; // the line in progress is drawn again (the framebuffer is not part of the state)
     }
 }
 
@@ -930,7 +930,7 @@ mod tests {
         }
         fn render(&self, ppu: &mut Ppu, y: u16) {
             ppu.vcount = y;
-            // Zatrzask DISPCNT „dogonił" bieżącą wartość (tak jak po kilku liniach od zapisu).
+            // The DISPCNT latch has "caught up" with the current value (as it does a few lines after a write).
             for _ in 0..3 {
                 ppu.latch_dispcnt(&self.io);
             }
@@ -941,23 +941,23 @@ mod tests {
     #[test]
     fn bg_enable_is_delayed_but_disable_is_immediate() {
         let mut t = Mem::new();
-        t.set_io16(0, 0x0100); // tryb 0, BG0 włączone
-        t.set_io16(8, 1 << 8); // BG0CNT: mapa kafelków pod 0x800, kafelki pod 0
-        t.vram[0..32].fill(0x11); // kafelek 0: wszystkie piksele mają kolor 1
-        t.set_pal(0, 0x001F); // backdrop: czerwony
-        t.set_pal(1, 0x03E0); // kolor 1: zielony
+        t.set_io16(0, 0x0100); // mode 0, BG0 enabled
+        t.set_io16(8, 1 << 8); // BG0CNT: tile map at 0x800, tiles at 0
+        t.vram[0..32].fill(0x11); // tile 0: all pixels have colour 1
+        t.set_pal(0, 0x001F); // backdrop: red
+        t.set_pal(1, 0x03E0); // colour 1: green
         let mut ppu = Ppu::new();
         ppu.vcount = 5;
-        // zatrzask jeszcze „pamięta" wyłączone BG0: tło nie jest rysowane
+        // the latch still "remembers" BG0 as disabled: the background is not drawn
         ppu.render_scanline(&t.io, &t.pal, &t.vram, &t.oam);
         assert_eq!(ppu.framebuffer[5 * WIDTH], to_rgb(0x001F));
-        // po trzech zatrzaśnięciach BG0 jest już uwzględnione
+        // after three latches BG0 is taken into account
         for _ in 0..3 {
             ppu.latch_dispcnt(&t.io);
         }
         ppu.render_scanline(&t.io, &t.pal, &t.vram, &t.oam);
         assert_eq!(ppu.framebuffer[5 * WIDTH], to_rgb(0x03E0));
-        // a jego wyłączenie działa od razu (zatrzask jest łączony AND-em z bieżącym DISPCNT)
+        // while disabling it works at once (the latch is ANDed with the current DISPCNT)
         t.set_io16(0, 0);
         ppu.render_scanline(&t.io, &t.pal, &t.vram, &t.oam);
         assert_eq!(ppu.framebuffer[5 * WIDTH], to_rgb(0x001F));
@@ -972,7 +972,7 @@ mod tests {
         for _ in 0..3 {
             ppu.latch_dispcnt(&t.io);
         }
-        t.set_io16(0, 0); // zdjęcie forced blank: zatrzask nadal ma bit
+        t.set_io16(0, 0); // forced blank lifted: the latch still has the bit
         ppu.render_scanline(&t.io, &t.pal, &t.vram, &t.oam);
         assert_eq!(ppu.framebuffer[3 * WIDTH], 0x00FF_FFFF);
         for _ in 0..3 {
@@ -997,7 +997,7 @@ mod tests {
             ppu.latch_dispcnt(&t.io);
         }
         ppu.render_span(100, &t.io, &t.pal, &t.vram, &t.oam);
-        // w połowie linii zmieniamy VRAM: reszta linii ma nowy kolor, początek – stary
+        // we change VRAM mid-line: the rest of the line has the new colour, the beginning the old one
         for x in 0..WIDTH {
             t.vram[x * 2..x * 2 + 2].copy_from_slice(&0x7C00u16.to_le_bytes());
         }
@@ -1017,11 +1017,11 @@ mod tests {
         }
         ppu.latch_refs(&t.io);
         ppu.advance_refs(&t.io);
-        assert_eq!(ppu.ref_x[0], 0x100); // PB dodane po linii
+        assert_eq!(ppu.ref_x[0], 0x100); // PB added after the line
         t.io[0x28..0x2C].copy_from_slice(&0x0000_0500u32.to_le_bytes());
         ppu.ref_written(0, false);
         ppu.advance_refs(&t.io);
-        assert_eq!(ppu.ref_x[0], 0x500); // zapis zastępuje punkt (bez dodawania PB)
+        assert_eq!(ppu.ref_x[0], 0x500); // the write replaces the point (without adding PB)
         ppu.advance_refs(&t.io);
         assert_eq!(ppu.ref_x[0], 0x600);
     }
@@ -1032,22 +1032,22 @@ mod tests {
         t.set_io16(0x4C, 0x0200); // OBJ mosaic H = 3
         t.set_pal(256 + 1, 0x001F);
         t.set_pal(256 + 2, 0x03E0);
-        // kafelek: kolumny na zmianę kolor 1 i 2
+        // tile: columns alternate between colours 1 and 2
         for row in 0..8 {
             let o = 0x10000 + row * 4;
             t.vram[o..o + 4].copy_from_slice(&0x2121_2121u32.to_le_bytes());
         }
-        t.oam[0..2].copy_from_slice(&0x1000u16.to_le_bytes()); // Y=0, mozaika
+        t.oam[0..2].copy_from_slice(&0x1000u16.to_le_bytes()); // Y=0, mosaic
         t.oam[2..4].copy_from_slice(&8u16.to_le_bytes()); // X=8
         let mut ppu = Ppu::new();
         ppu.vcount = 0;
-        t.set_io16(0, 0x1000); // tryb 0, OBJ włączone
+        t.set_io16(0, 0x1000); // mode 0, OBJ enabled
         t.render(&mut ppu, 0);
         let px = |x: usize| ppu.framebuffer[x];
-        // bloki po 3 piksele wyrównane do ekranu: 9,10,11 mają kolor pierwszego piksela bloku (x=9)
+        // blocks of 3 pixels aligned to the screen: 9,10,11 have the colour of the block's first pixel (x=9)
         assert_eq!(px(9), px(10));
         assert_eq!(px(10), px(11));
-        assert_ne!(px(9), px(12)); // następny blok zaczyna się od innej kolumny kafelka
+        assert_ne!(px(9), px(12)); // the next block starts at another column of the tile
     }
 
     #[test]
@@ -1057,12 +1057,12 @@ mod tests {
         let mut pal = vec![0u8; 0x400];
         let mut vram = vec![0u8; 0x1_8000];
         let oam = vec![0u8; 0x400];
-        io[0..2].copy_from_slice(&0x0403u16.to_le_bytes()); // tryb 3, BG2
+        io[0..2].copy_from_slice(&0x0403u16.to_le_bytes()); // mode 3, BG2
         for reg in [0x20, 0x26] {
-            io[reg..reg + 2].copy_from_slice(&0x100u16.to_le_bytes()); // macierz jednostkowa
+            io[reg..reg + 2].copy_from_slice(&0x100u16.to_le_bytes()); // identity matrix
         }
         for x in 0..WIDTH {
-            let c: u16 = if x % 2 == 0 { 0x001F } else { 0x03E0 }; // czerwony, zielony
+            let c: u16 = if x % 2 == 0 { 0x001F } else { 0x03E0 }; // red, green
             vram[x * 2..x * 2 + 2].copy_from_slice(&c.to_le_bytes());
         }
         pal[0] = 0;
@@ -1107,7 +1107,7 @@ mod tests {
         ppu.latch_refs(&m.io);
         m.render(&mut ppu, 0);
         assert_eq!(ppu.framebuffer[7], 0x00FF_0000);
-        assert_eq!(ppu.framebuffer[8], 0); // backdrop = paleta[0] = 0
+        assert_eq!(ppu.framebuffer[8], 0); // backdrop = palette[0] = 0
     }
 
     #[test]
@@ -1116,8 +1116,8 @@ mod tests {
         m.set_io16(DISPCNT, 4 | 0x400);
         m.set_io16(BG2PA, 0x100);
         m.set_io16(BG2PA + 6, 0x100);
-        m.set_pal(0, 0x7C00); // backdrop niebieski
-        m.set_pal(9, 0x03E0); // zielony
+        m.set_pal(0, 0x7C00); // blue backdrop
+        m.set_pal(9, 0x03E0); // green
         m.vram[2] = 9;
         let mut ppu = Ppu::new();
         ppu.latch_refs(&m.io);
@@ -1134,13 +1134,13 @@ mod tests {
         m.set_io16(BG0CNT, 1 << 8); // screen base 1 (0x800), char base 0
         m.set_pal(1, 0x001F);
         m.set_pal(2, 0x03E0);
-        // kafel 1: pierwszy wiersz = piksele 0..7 -> idx 1,2,0,0,...
+        // tile 1: first row = pixels 0..7 -> idx 1,2,0,0,...
         m.vram[32] = 0x21; // px0 = 1, px1 = 2
-        // wpis mapy (0,0): kafel 1, hflip
+        // map entry (0,0): tile 1, hflip
         m.vram[0x800..0x802].copy_from_slice(&(1u16 | 0x400).to_le_bytes());
         let mut ppu = Ppu::new();
         m.render(&mut ppu, 0);
-        // po odbiciu: px7 = 1 (czerwony), px6 = 2 (zielony)
+        // after the flip: px7 = 1 (red), px6 = 2 (green)
         assert_eq!(ppu.framebuffer[7], 0x00FF_0000);
         assert_eq!(ppu.framebuffer[6], 0x0000_FF00);
         assert_eq!(ppu.framebuffer[0], 0);
@@ -1151,15 +1151,15 @@ mod tests {
         let mut m = Mem::new();
         m.set_io16(DISPCNT, 0x1000 | 0x40); // OBJ on, 1D
         m.set_pal(256 + 1, 0x001F);
-        // kafel 0 sprite'a (VRAM 0x10000): cały wiersz 0 = indeks 1
+        // sprite tile 0 (VRAM 0x10000): the whole row 0 = index 1
         for b in 0..4 {
             m.vram[0x10000 + b] = 0x11;
         }
-        // sprite 0: y=0, x=10, rozmiar 8x8, 4bpp, kafel 0, priorytet 0
+        // sprite 0: y=0, x=10, size 8x8, 4bpp, tile 0, priority 0
         m.oam[0..2].copy_from_slice(&0u16.to_le_bytes());
         m.oam[2..4].copy_from_slice(&10u16.to_le_bytes());
         m.oam[4..6].copy_from_slice(&0u16.to_le_bytes());
-        // pozostałe sprity wyłącz
+        // disable the other sprites
         for i in 1..128 {
             m.oam[i * 8..i * 8 + 2].copy_from_slice(&0x200u16.to_le_bytes());
         }
@@ -1168,7 +1168,7 @@ mod tests {
         assert_eq!(ppu.framebuffer[10], 0x00FF_0000);
         assert_eq!(ppu.framebuffer[17], 0x00FF_0000);
         assert_eq!(ppu.framebuffer[18], 0);
-        m.render(&mut ppu, 1); // druga linia kafla jest pusta
+        m.render(&mut ppu, 1); // the second line of the tile is empty
         assert_eq!(ppu.framebuffer[WIDTH + 10], 0);
     }
 
@@ -1176,8 +1176,8 @@ mod tests {
     fn mosaic_repeats_pixels_in_blocks_on_bitmap_bg() {
         let mut m = Mem::new();
         m.set_io16(DISPCNT, 3 | 0x400);
-        m.set_io16(BG0CNT + 4, 0x40); // BG2: mozaika
-        m.set_io16(MOSAIC, 0x0003); // bloki 4 px poziomo, 1 px pionowo
+        m.set_io16(BG0CNT + 4, 0x40); // BG2: mosaic
+        m.set_io16(MOSAIC, 0x0003); // blocks of 4 px horizontally, 1 px vertically
         m.set_io16(BG2PA, 0x100);
         m.set_io16(BG2PA + 6, 0x100);
         for x in 0..8usize {
@@ -1186,7 +1186,7 @@ mod tests {
         let mut ppu = Ppu::new();
         ppu.latch_refs(&m.io);
         m.render(&mut ppu, 0);
-        // piksele 0..3 biorą kolor piksela 0, piksele 4..7 – piksela 4
+        // pixels 0..3 take the colour of pixel 0, pixels 4..7 that of pixel 4
         assert_eq!(ppu.framebuffer[0], ppu.framebuffer[3]);
         assert_eq!(ppu.framebuffer[4], ppu.framebuffer[7]);
         assert_ne!(ppu.framebuffer[0], ppu.framebuffer[4]);
@@ -1202,7 +1202,7 @@ mod tests {
     #[test]
     fn window_range_wraps_when_left_greater_than_right() {
         let mut m = Mem::new();
-        // WIN0 aktywne, wnętrze: x 200..40 (zawija), cała wysokość; BG2 tryb 3 widoczne tylko w oknie
+        // WIN0 active, inside: x 200..40 (wraps), full height; BG2 mode 3 visible only in the window
         m.set_io16(DISPCNT, 3 | 0x400 | 0x2000);
         m.set_io16(BG2PA, 0x100);
         m.set_io16(BG2PA + 6, 0x100);
@@ -1216,8 +1216,8 @@ mod tests {
         let mut ppu = Ppu::new();
         ppu.latch_refs(&m.io);
         m.render(&mut ppu, 0);
-        assert_eq!(ppu.framebuffer[10], 0x00FF_0000); // w oknie
-        assert_eq!(ppu.framebuffer[100], 0); // poza oknem
+        assert_eq!(ppu.framebuffer[10], 0x00FF_0000); // inside the window
+        assert_eq!(ppu.framebuffer[100], 0); // outside the window
         assert_eq!(ppu.framebuffer[220], 0x00FF_0000);
     }
 }

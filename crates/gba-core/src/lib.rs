@@ -1,20 +1,20 @@
 //! # gba-core
 //!
-//! Rdzeń emulatora **Kvarz** (Game Boy Advance). Nie zawiera żadnego I/O
-//! ani zależności od platformy – frontend dostarcza tylko ROM, wejście
-//! i odbiera klatki oraz próbki audio.
+//! Core of the **Kvarz** emulator (Game Boy Advance). It contains no I/O
+//! and no platform dependencies: the frontend supplies the ROM and the input
+//! and collects frames and audio samples.
 //!
-//! | Moduł      | Zawartość                                              |
+//! | Module     | Contents                                               |
 //! |------------|--------------------------------------------------------|
-//! | [`cpu`]    | ARM7TDMI: ARM + Thumb, tryby, wyjątki                  |
-//! | [`bus`]    | trait `Bus` i płaska pamięć do testów                  |
-//! | [`sysbus`] | mapa pamięci, I/O, IRQ, timery, DMA                    |
-//! | [`ppu`]    | renderer: tryby 0–5, sprity, okna, blending            |
-//! | [`apu`]    | 4 kanały PSG + Direct Sound                            |
+//! | [`cpu`]    | ARM7TDMI: ARM + Thumb, modes, exceptions               |
+//! | [`bus`]    | the `Bus` trait and flat memory for tests              |
+//! | [`sysbus`] | memory map, I/O, IRQ, timers, DMA                      |
+//! | [`ppu`]    | renderer: modes 0–5, sprites, windows, blending        |
+//! | [`apu`]    | 4 PSG channels + Direct Sound                          |
 //! | [`cart`]   | ROM, SRAM, Flash, EEPROM, RTC ([`rtc`])                |
-//! | [`bios`]   | zastępczy BIOS (HLE SWI) i wektor IRQ                  |
-//! | [`state`]  | save states i bufor przewijania wstecz                 |
-//! | [`gba`]    | całość: [`gba::Gba`]                                   |
+//! | [`bios`]   | replacement BIOS (HLE SWI) and the IRQ vector          |
+//! | [`state`]  | save states and the rewind buffer                      |
+//! | [`gba`]    | everything together: [`gba::Gba`]                      |
 
 pub mod apu;
 pub mod bios;

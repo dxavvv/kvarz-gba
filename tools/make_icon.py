@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Rysuje logo (kryształ z site/assets/logo.svg) i zapisuje ikony aplikacji.
+"""Draws the logo (the crystal from site/assets/logo.svg) and writes the application icons.
 
     python tools/make_icon.py
 
-Wynik: crates/kvarz-desktop/assets/kvarz.ico (ikona pliku .exe) oraz icon-64.rgba
-(surowe piksele ikony okna). Tylko biblioteka standardowa; uruchom po zmianie logo.
+Output: crates/kvarz-desktop/assets/kvarz.ico (the .exe icon) and icon-64.rgba
+(raw pixels of the window icon). Standard library only; run after changing the logo.
 """
 import struct
 import zlib
@@ -13,13 +13,13 @@ from pathlib import Path
 OUT = Path(__file__).resolve().parent.parent / "crates" / "kvarz-desktop" / "assets"
 
 HALF = 0.866
-# (wierzchołki, kolor u góry, kolor u dołu) – jak w logo.svg
+# (vertices, top colour, bottom colour), as in logo.svg
 FACETS = [
     ([(0, -1), (HALF, -0.5), (0, 0), (-HALF, -0.5)], (0xA6, 0xF4, 0xEC), (0x5F, 0xDC, 0xD0)),
     ([(-HALF, -0.5), (0, 0), (0, 1), (-HALF, 0.5)], (0x4F, 0x86, 0xE6), (0x2D, 0x5F, 0xBF)),
     ([(HALF, -0.5), (HALF, 0.5), (0, 1), (0, 0)], (0x3F, 0xD0, 0xC4), (0x23, 0x99, 0x9F)),
 ]
-EDGE = ((0xCF, 0xEF, 0xF0), 0.55, 0.035)  # kolor, krycie, grubość
+EDGE = ((0xCF, 0xEF, 0xF0), 0.55, 0.035)  # colour, opacity, width
 GLINT = ((-0.25, -0.62), (0.28, -0.36), (255, 255, 255), 0.75, 0.05)
 
 
@@ -39,7 +39,7 @@ def distance(x, y, a, b):
 
 
 def over(base, color, alpha):
-    """Kładzie kolor o danym kryciu na (r, g, b, a) z premultiplikacją."""
+    """Puts a colour with the given opacity on (r, g, b, a) with premultiplication."""
     r, g, b, a = base
     k = 1 - alpha
     return (color[0] * alpha + r * k, color[1] * alpha + g * k, color[2] * alpha + b * k, alpha + a * k)
@@ -62,9 +62,9 @@ def sample(x, y):
 
 
 def render(size, samples=4):
-    """Zwraca surowe RGBA (bez premultiplikacji)."""
+    """Returns raw RGBA (not premultiplied)."""
     out = bytearray()
-    span = 2.1  # widok -1.05..1.05, żeby kryształ prawie wypełniał ikonę
+    span = 2.1  # view -1.05..1.05, so that the crystal almost fills the icon
     n = size * samples
     for row in range(size):
         for col in range(size):
@@ -98,7 +98,7 @@ def png(size, rgba):
 
 
 def ico(images):
-    """Kontener ICO z obrazami PNG (obsługiwanymi od Windows Vista)."""
+    """ICO container with PNG images (supported since Windows Vista)."""
     header = struct.pack("<HHH", 0, 1, len(images))
     offset = len(header) + 16 * len(images)
     entries, data = b"", b""
@@ -114,7 +114,7 @@ def main():
     images = [(s, png(s, render(s, samples=4 if s < 128 else 3))) for s in sizes]
     (OUT / "kvarz.ico").write_bytes(ico(images))
     (OUT / "icon-64.rgba").write_bytes(render(64))
-    print("zapisano", OUT / "kvarz.ico", "oraz", OUT / "icon-64.rgba")
+    print("written", OUT / "kvarz.ico", "and", OUT / "icon-64.rgba")
 
 
 if __name__ == "__main__":

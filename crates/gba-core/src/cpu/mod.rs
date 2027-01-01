@@ -1,12 +1,12 @@
-//! CPU ARM7TDMI: stan, potok, wyjątki. Dekodery instrukcji są w [`arm`] i [`thumb`].
+//! ARM7TDMI CPU: state, pipeline, exceptions. The instruction decoders are in [`arm`] and [`thumb`].
 //!
-//! ## Model potoku
+//! ## Pipeline model
 //!
-//! Utrzymujemy niezmiennik: na początku `step` rejestr R15 = `A + 8` (ARM) lub
-//! `A + 4` (Thumb), gdzie `A` to adres wykonywanej instrukcji, a `pipe[0]` to jej
-//! opcode, `pipe[1]` – opcode następnej. Dzięki temu odczyt R15 w instrukcji daje
-//! dokładnie wartość znaną ze sprzętu, bez żadnych poprawek. Zapis do PC
-//! (skok) czyści potok i dociąga dwa nowe opcody ([`Cpu::write_pc`]).
+//! We keep an invariant: at the beginning of `step`, register R15 = `A + 8` (ARM) or
+//! `A + 4` (Thumb), where `A` is the address of the instruction being executed, `pipe[0]` is its
+//! opcode and `pipe[1]` the opcode of the next one. Reading R15 in an instruction therefore gives
+//! exactly the value known from hardware, with no corrections. Writing to PC
+//! (a jump) clears the pipeline and fetches two new opcodes ([`Cpu::write_pc`]).
 
 pub mod alu;
 mod arm;
@@ -24,10 +24,10 @@ use crate::bios;
 use crate::bus::Bus;
 use crate::state::{Snapshot, StateReader, StateWriter};
 
-/// Adres początku ROM-u kartridża (Wait State 0) – punkt wejścia po BIOS-ie.
+/// Start address of the cartridge ROM (Wait State 0), the entry point after the BIOS.
 pub const ROM_ENTRY: u32 = 0x0800_0000;
 
-// Wektory wyjątków.
+// Exception vectors.
 const VEC_RESET: u32 = 0x00;
 const VEC_UNDEF: u32 = 0x04;
 const VEC_SWI: u32 = 0x08;
@@ -36,14 +36,14 @@ const VEC_IRQ: u32 = 0x18;
 #[derive(Clone, Debug)]
 pub struct Cpu {
     pub regs: Registers,
-    /// Opcody w potoku: [0] = wykonywany teraz, [1] = następny.
+    /// Opcodes in the pipeline: [0] = being executed, [1] = next.
     pipe: [u32; 2],
-    /// Ustawiane przez `write_pc` – wtedy `step` nie dociąga kolejnego opcodu.
+    /// Set by `write_pc`; `step` then does not fetch another opcode.
     pub(crate) flushed: bool,
-    /// `true` = SWI obsługuje [`bios`] w Rust (HLE) zamiast realnego BIOS-u.
+    /// `true` = SWI is handled by [`bios`] in Rust (HLE) instead of a real BIOS.
     pub hle_bios: bool,
-    /// Ustawiane przez HLE `IntrWait`, gdy SWI jest wykonywane ponownie po
-    /// przebudzeniu (żeby nie zdyskardować flag drugi raz).
+    /// Set by the HLE `IntrWait` when the SWI is executed again after
+    /// waking up (so that the flags are not discarded a second time).
     pub(crate) swi_retry: bool,
 }
 
@@ -54,8 +54,8 @@ impl Default for Cpu {
 }
 
 impl Cpu {
-    /// CPU w stanie po resecie sprzętowym (uruchamia BIOS od 0x0000_0000).
-    /// Potok jest pusty: przed pierwszym `step` wywołaj [`Cpu::reset_pipeline`].
+    /// CPU in the state after a hardware reset (runs the BIOS from 0x0000_0000).
+    /// The pipeline is empty: call [`Cpu::reset_pipeline`] before the first `step`.
     pub fn new() -> Self {
         Self {
             regs: Registers::new(),
@@ -66,22 +66,22 @@ impl Cpu {
         }
     }
 
-    /// Stan, w jakim BIOS zostawia procesor tuż przed skokiem do ROM-u
-    /// (pominięcie animacji startowej). Wartości za GBATEK, „BIOS Memory Map"
-    /// / „GBA Reset": SP_svc=0x03007FE0, SP_irq=0x03007FA0, SP_usr=0x03007F00.
+    /// The state in which the BIOS leaves the processor just before the jump to ROM
+    /// (skipping the start-up animation). Values after GBATEK, "BIOS Memory Map"
+    /// / "GBA Reset": SP_svc=0x03007FE0, SP_irq=0x03007FA0, SP_usr=0x03007F00.
     pub fn skip_bios(&mut self) {
         let r = &mut self.regs;
         r.set_cpsr(Mode::Irq.bits() | Psr::I | Psr::F);
         r.set(SP, 0x0300_7FA0);
         r.set_cpsr(Mode::Supervisor.bits() | Psr::I | Psr::F);
         r.set(SP, 0x0300_7FE0);
-        // BIOS kończy w trybie System z wyzerowanymi flagami I/F.
+        // The BIOS finishes in System mode with the I/F flags cleared.
         r.set_cpsr(Mode::System.bits());
         r.set(SP, 0x0300_7F00);
         r.set_pc(ROM_ENTRY);
     }
 
-    /// Dociąga potok od bieżącej wartości PC (traktowanej jako adres docelowy).
+    /// Fills the pipeline from the current value of PC (treated as the target address).
     pub fn reset_pipeline<B: Bus>(&mut self, bus: &mut B) {
         if self.regs.thumb() {
             let pc = self.regs.pc() & !1;
@@ -96,33 +96,33 @@ impl Cpu {
         }
     }
 
-    /// Zapis do PC (skok): wyrównuje adres do stanu ARM/Thumb i czyści potok.
+    /// Write to PC (a jump): aligns the address to the ARM/Thumb state and clears the pipeline.
     pub(crate) fn write_pc<B: Bus>(&mut self, bus: &mut B, target: u32) {
         self.regs.set_pc(target);
         self.reset_pipeline(bus);
         self.flushed = true;
     }
 
-    /// Adres następnej instrukcji do wykonania (zgodnie z niezmiennikiem potoku).
+    /// Address of the next instruction to execute (according to the pipeline invariant).
     pub fn next_instruction_addr(&self) -> u32 {
         self.regs
             .pc()
             .wrapping_sub(if self.regs.thumb() { 4 } else { 8 })
     }
 
-    /// Wykonuje jedną instrukcję (lub wchodzi w przerwanie IRQ).
+    /// Executes one instruction (or enters an IRQ).
     ///
-    /// Uwaga: instrukcja zmieniająca stan ARM/Thumb przez `MSR` nie opróżnia potoku
-    /// (tak jak na sprzęcie); przełączenie następuje tylko przez `BX`/powrót z wyjątku.
+    /// Note: an instruction that changes the ARM/Thumb state through `MSR` does not flush the pipeline
+    /// (as on hardware); switching happens only through `BX` or a return from an exception.
     pub fn step<B: Bus>(&mut self, bus: &mut B) {
         if bus.irq_pending() && !self.regs.cpsr().irq_disabled() {
             self.enter_irq(bus);
             return;
         }
 
-        // Opcod A+8 (ARM) / A+4 (Thumb) pobieramy jeszcze PRZED wykonaniem instrukcji,
-        // tak jak sprzęt robi to w fazie execute. Dzięki temu zapis do pamięci tuż
-        // przed PC nie zmienia już pobranych instrukcji (jsmolka nes, test 1).
+        // The opcode at A+8 (ARM) / A+4 (Thumb) is fetched BEFORE the instruction is executed,
+        // as hardware does in the execute phase. A write to memory just
+        // ahead of PC therefore does not change instructions already fetched (jsmolka nes, test 1).
         let opcode = self.pipe[0];
         self.pipe[0] = self.pipe[1];
         self.flushed = false;
@@ -143,9 +143,9 @@ impl Cpu {
         }
     }
 
-    // ---- wyjątki --------------------------------------------------------
+    // ---- exceptions --------------------------------------------------------
 
-    /// Wejście w wyjątek: SPSR_nowy := CPSR, zmiana trybu, I=1, T=0, LR, skok pod wektor.
+    /// Entering an exception: SPSR_new := CPSR, mode change, I=1, T=0, LR, jump to the vector.
     fn enter_exception<B: Bus>(&mut self, bus: &mut B, mode: Mode, vector: u32, lr: u32) {
         let old = self.regs.cpsr().bits();
         let new = (old & !(Psr::MODE_MASK | Psr::T)) | mode.bits() | Psr::I;
@@ -156,27 +156,27 @@ impl Cpu {
     }
 
     fn enter_irq<B: Bus>(&mut self, bus: &mut B) {
-        // Wejście w przerwanie trwa 2S+1N (ARM7TDMI): zanim potok się przeładuje, CPU pobiera
-        // jeszcze jeden opcod spod starego PC i go porzuca. (SWI ma to „za darmo”, bo pobiera
-        // w ramach własnej instrukcji.)
+        // Entering an interrupt takes 2S+1N (ARM7TDMI): before the pipeline reloads, the CPU fetches
+        // one more opcode from the old PC and discards it. (SWI has this "for free", because it fetches
+        // within its own instruction.)
         let pc = self.regs.pc();
         if self.regs.thumb() {
             bus.fetch16(pc);
         } else {
             bus.fetch32(pc);
         }
-        // LR = adres następnej instrukcji + 4 (handler wraca przez SUBS PC, LR, #4).
+        // LR = address of the next instruction + 4 (the handler returns with SUBS PC, LR, #4).
         let lr = self.next_instruction_addr().wrapping_add(4);
         self.enter_exception(bus, Mode::Irq, VEC_IRQ, lr);
     }
 
-    /// Instrukcja niezdefiniowana (w tym koprocesory – GBA ich nie ma).
+    /// Undefined instruction (including coprocessors, which the GBA does not have).
     fn enter_undefined<B: Bus>(&mut self, bus: &mut B) {
         let lr = self.next_instruction_addr().wrapping_add(self.instr_size());
         self.enter_exception(bus, Mode::Undefined, VEC_UNDEF, lr);
     }
 
-    /// SWI: HLE albo prawdziwy wyjątek. `num` to numer funkcji BIOS-u.
+    /// SWI: HLE or a real exception. `num` is the BIOS function number.
     fn software_interrupt<B: Bus>(&mut self, bus: &mut B, num: u8) {
         if self.hle_bios {
             bios::hle_swi(self, bus, num);
@@ -186,7 +186,7 @@ impl Cpu {
         }
     }
 
-    /// Reset sprzętowy (wektor 0, tryb SVC) – używane po `SoftReset`.
+    /// Hardware reset (vector 0, SVC mode), used after `SoftReset`.
     pub fn hard_reset<B: Bus>(&mut self, bus: &mut B) {
         self.regs = Registers::new();
         self.regs.set_pc(VEC_RESET);
@@ -218,7 +218,7 @@ impl Cpu {
             0xC => !p.z() && p.n() == p.v(),
             0xD => p.z() || p.n() != p.v(),
             0xE => true,
-            _ => false, // 0xF: „never" na ARM7TDMI
+            _ => false, // 0xF: "never" on the ARM7TDMI
         }
     }
 
@@ -230,22 +230,22 @@ impl Cpu {
         self.regs.set_cpsr_flags(p);
     }
 
-    // ---- dostęp do pamięci z semantyką ARM7 -----------------------------
+    // ---- memory access with ARM7 semantics -----------------------------
 
-    /// LDR: niewyrównany odczyt jest rotowany tak, by bajt z adresu trafił na dół.
+    /// LDR: an unaligned read is rotated so that the byte at the address ends up at the bottom.
     #[inline]
     fn load32<B: Bus>(bus: &mut B, addr: u32) -> u32 {
         bus.read32(addr).rotate_right((addr & 3) * 8)
     }
 
-    /// LDRH: niewyrównany odczyt jest rotowany o 8 bitów.
+    /// LDRH: an unaligned read is rotated by 8 bits.
     #[inline]
     fn load16<B: Bus>(bus: &mut B, addr: u32) -> u32 {
         let v = bus.read16(addr) as u32;
         if addr & 1 != 0 { v.rotate_right(8) } else { v }
     }
 
-    /// LDRSH: pod niewyrównanym adresem zachowuje się jak LDRSB.
+    /// LDRSH: at an unaligned address it behaves like LDRSB.
     #[inline]
     fn load16_signed<B: Bus>(bus: &mut B, addr: u32) -> u32 {
         if addr & 1 != 0 {
@@ -276,7 +276,7 @@ mod tests {
     use super::*;
     use crate::bus::FlatBus;
 
-    /// Ładuje program ARM pod adres 0 i uruchamia `n` instrukcji.
+    /// Loads an ARM program at address 0 and runs `n` instructions.
     pub(crate) fn run_arm(program: &[u32], n: usize) -> (Cpu, FlatBus) {
         let mut bus = FlatBus::new(0x10000);
         for (i, w) in program.iter().enumerate() {
@@ -292,7 +292,7 @@ mod tests {
         (cpu, bus)
     }
 
-    /// Jak `run_arm`, ale w stanie Thumb.
+    /// Like `run_arm`, but in Thumb state.
     pub(crate) fn run_thumb(program: &[u16], n: usize) -> (Cpu, FlatBus) {
         let mut bus = FlatBus::new(0x10000);
         for (i, h) in program.iter().enumerate() {
@@ -333,10 +333,10 @@ mod tests {
 
     #[test]
     fn pc_reads_as_instruction_address_plus_eight_in_arm() {
-        // mov r0, pc   (przy adresie 0 -> r0 = 8)
+        // mov r0, pc   (at address 0 -> r0 = 8)
         let (cpu, _) = run_arm(&[0xE1A0_000F], 1);
         assert_eq!(cpu.regs.get(0), 8);
-        assert_eq!(cpu.regs.pc(), 12); // następna instrukcja (4) + 8
+        assert_eq!(cpu.regs.pc(), 12); // next instruction (4) + 8
     }
 
     #[test]
@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn undefined_instruction_enters_undefined_mode() {
-        // 0xE7F000F0 = klasyczna instrukcja nieokreślona (bity 27-25 = 011, bit 4 = 1)
+        // 0xE7F000F0 = the classic undefined instruction (bits 27-25 = 011, bit 4 = 1)
         let (cpu, _) = run_arm(&[0xE7F0_00F0], 1);
         assert_eq!(cpu.regs.mode(), Mode::Undefined);
         assert_eq!(cpu.regs.lr(), 4);

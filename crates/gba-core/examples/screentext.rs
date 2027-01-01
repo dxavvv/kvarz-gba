@@ -1,14 +1,15 @@
-//! Wypisuje tekst konsoli libgba z mapy kafelków BG0 – do automatycznego czytania wyników
-//! ROM-ów testowych (np. nba-emu/hw-test), które drukują „PASS"/„FAIL" na ekranie.
-//! Użycie: `cargo run --release -p gba-core --example screentext -- rom.gba [klatki] [PRZYCISK@klatka ...]`
-//! np. `... rom.gba 400 A@100 DOWN@150 A@200` (przycisk jest trzymany przez 3 klatki).
+//! Prints the text of the libgba console from the BG0 tile map, to read automatically the results
+//! of test ROMs (e.g. nba-emu/hw-test) that print "PASS"/"FAIL" on the screen.
+//! Usage: `cargo run --release -p gba-core --example screentext -- rom.gba [frames] [BUTTON@frame ...]`
+//! e.g. `... rom.gba 400 A@100 DOWN@150 A@200` (a button is held for 3 frames).
 
 use gba_core::Gba;
 use gba_core::gba::key;
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    let rom = std::fs::read(args.next().expect("podaj ROM")).expect("odczyt ROM");
+    let rom = std::fs::read(args.next().expect("usage: give the path of a ROM"))
+        .expect("could not read the ROM");
     let frames: usize = args.next().map(|s| s.parse().unwrap()).unwrap_or(300);
     let presses: Vec<(u16, usize)> = args
         .filter_map(|a| {
@@ -31,8 +32,8 @@ fn main() {
         .collect();
     let mut gba = Gba::new(rom, None, true);
     if std::env::var_os("KVARZ_SCROLLBACK").is_some() {
-        // Konsola przewija ekran, więc starsze wiersze znikają. Próbkujemy ekran co kilkaset
-        // instrukcji i zbieramy wszystkie linie w kolejności pierwszego pojawienia się.
+        // The console scrolls, so older lines disappear. We sample the screen every few hundred
+        // instructions and collect all lines in the order in which they first appear.
         let mut seen: Vec<String> = Vec::new();
         for n in 0..(frames as u64 * 90_000) {
             gba.step();
@@ -44,7 +45,7 @@ fn main() {
                 }
             }
         }
-        // Pomijamy linie będące tylko początkiem innej (ekran próbkowany w trakcie wypisywania).
+        // Skip lines that are only the beginning of another one (screen sampled while it was printing).
         let complete: Vec<&String> = seen
             .iter()
             .filter(|l| {
@@ -76,7 +77,7 @@ fn read_lines(gba: &mut Gba) -> Vec<String> {
             .map(|col| {
                 let addr = map + (row * 32 + col) * 2;
                 let entry = (gba.peek32(addr & !3) >> ((addr & 2) * 8)) & 0x3FF;
-                // libgba: numer kafelka = kod ASCII znaku (puste pole = 0).
+                // libgba: tile number = ASCII code of the character (empty cell = 0).
                 char::from_u32(entry)
                     .filter(|c| (' '..='~').contains(c))
                     .unwrap_or(' ')

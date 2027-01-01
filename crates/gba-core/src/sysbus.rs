@@ -1,6 +1,6 @@
-//! Magistrala systemowa GBA: mapa pamięci, rejestry I/O, kontroler przerwań,
-//! timery, DMA oraz taktowanie dostępów. Trzyma też PPU i APU, bo to one
-//! ciągną od siebie rejestry I/O i generują przerwania.
+//! GBA system bus: memory map, I/O registers, interrupt controller,
+//! timers, DMA and access timing. It also holds the PPU and APU, because they
+//! read the I/O registers and generate interrupts.
 
 use crate::apu::Apu;
 use crate::bus::Bus;
@@ -8,7 +8,7 @@ use crate::cart::Cartridge;
 use crate::ppu::{CYCLES_LINE, CYCLES_VISIBLE, HEIGHT, LINES_TOTAL, Ppu, WIDTH};
 use crate::state::{Snapshot, StateReader, StateWriter};
 
-// Bity IE/IF.
+// IE/IF bits.
 pub const IRQ_VBLANK: u16 = 1 << 0;
 pub const IRQ_HBLANK: u16 = 1 << 1;
 pub const IRQ_VCOUNT: u16 = 1 << 2;
@@ -19,24 +19,24 @@ pub const IRQ_KEYPAD: u16 = 1 << 12;
 
 const IO_SIZE: usize = 0x400;
 const FIFO_A_ADDR: u32 = 0x0400_00A0;
-/// Opóźnienie (cykle) między spełnieniem warunku IME && IE & IF a zauważeniem go przez CPU.
-/// CPU decyduje o wejściu w przerwanie na podstawie stanu z poprzedniej granicy instrukcji,
-/// więc do tej liczby dochodzi jeszcze czas trwania ostatniej instrukcji (zob. `irq_pending`).
+/// Delay (cycles) between the condition IME && IE & IF being met and the CPU noticing it.
+/// The CPU decides about entering an interrupt from the state at the previous instruction boundary,
+/// so the duration of the last instruction is added to this number (see `irq_pending`).
 const IRQ_DELAY: u32 = 3;
-/// Dzielniki preskalera timerów (1, 64, 256, 1024) jako przesunięcia.
+/// Timer prescaler divisors (1, 64, 256, 1024) as shifts.
 const PRESCALER_SHIFT: [u32; 4] = [0, 6, 8, 10];
-/// Ile cykli po włączeniu DMA natychmiastowego szyna należy jeszcze do CPU.
+/// How many cycles after enabling an immediate DMA the bus still belongs to the CPU.
 const DMA_START_DELAY: u64 = 2;
-/// Pojemność bufora prefetch kartridża: 8 półsłów (GBATEK: „Game Pak Prefetch").
+/// Capacity of the cartridge prefetch buffer: 8 halfwords (GBATEK: "Game Pak Prefetch").
 const PREFETCH_CAPACITY: u32 = 8;
 
 #[derive(Default, Clone, Copy)]
 struct Timer {
     counter: u16,
-    /// Cykle zebrane za mało na pełny tick preskalera.
+    /// Cycles collected, not enough for a full prescaler tick.
     acc: u32,
     enabled: bool,
-    /// Cykle opóźnienia startu: po włączeniu timer zaczyna liczyć dopiero po nich.
+    /// Start delay cycles: once enabled, the timer begins counting only after them.
     delay: u32,
 }
 
@@ -46,8 +46,8 @@ struct Dma {
     dst: u32,
     count: u32,
     active: bool,
-    /// Ostatnio przesłana wartość (32 bity; transfer 16-bitowy zapisuje ją zduplikowaną). Odczyt
-    /// z niedostępnego źródła (BIOS) zwraca tę wartość zamiast danych (nba hw-test: dma/latch).
+    /// The last value transferred (32 bits; a 16-bit transfer stores it duplicated). Reading
+    /// from an inaccessible source (BIOS) returns this value instead of data (nba hw-test: dma/latch).
     latch: u32,
 }
 
@@ -67,77 +67,77 @@ pub struct SysBus {
     if_: u16,
     ime: bool,
     waitcnt: u16,
-    /// Trwa pobieranie opcodu (a nie dostęp do danych).
+    /// An opcode fetch is in progress (not a data access).
     code_fetch: bool,
-    /// Ostatni dostęp do ROM-u był dostępem do danych: kolejne pobranie kodu jest nieseryjne.
+    /// The last ROM access was a data access: the next code fetch is non-sequential.
     rom_data_last: bool,
-    /// Wciśnięte przyciski (1 = wciśnięty), bity 0..9 jak w KEYINPUT.
+    /// Pressed buttons (1 = pressed), bits 0..9 as in KEYINPUT.
     keys: u16,
     pub halted: bool,
     timers: [Timer; 4],
     dma: [Dma; 4],
 
-    /// Cykle zużyte od ostatniego `sync` (dostępy do pamięci + cykle wewnętrzne CPU).
+    /// Cycles used since the last `sync` (memory accesses + internal CPU cycles).
     pub cycles: u32,
     next_seq: u32,
-    /// Ostatni opcod pobrany z BIOS-u – tyle zwraca odczyt BIOS-u z kodu spoza BIOS-u.
+    /// The last opcode fetched from the BIOS: this is what code outside the BIOS reads from it.
     bios_latch: u32,
-    /// Czy ostatnie pobranie opcodu było z BIOS-u (wtedy odczyty BIOS-u są dozwolone).
+    /// Whether the last opcode fetch was from the BIOS (reads of the BIOS are then allowed).
     pc_in_bios: bool,
-    /// Ustawiane przy wejściu w VBlank – sygnał „klatka gotowa".
+    /// Set on entering VBlank: the "frame ready" signal.
     pub frame_ready: bool,
 
-    /// Jak długo (w cyklach) trwa już spełniony warunek przerwania i czy trwał przy ostatnim sprawdzeniu.
+    /// How long (in cycles) the interrupt condition has been met and whether it held at the last check.
     irq_age: u32,
     irq_raw: bool,
-    /// Koszt powrotu z funkcji BIOS-u, która uśpiła CPU – płatny po obudzeniu.
+    /// Cost of returning from a BIOS function that put the CPU to sleep, paid after waking up.
     pub wake_cost: u32,
-    /// Próg zebranych cykli, po którym trzeba zsynchronizować peryferia (najbliższe zdarzenie PPU,
-    /// timera lub SIO). 0 = przelicz od razu. Nie jest częścią stanu zapisu.
+    /// Threshold of collected cycles after which the peripherals must be synchronised (the nearest event of
+    /// the PPU, a timer or SIO). 0 = recompute at once. Not part of the save state.
     deadline: u32,
-    /// Licznik cykli i jego wartości na dwóch ostatnich granicach instrukcji.
+    /// Cycle counter and its values at the last two instruction boundaries.
     now: u64,
     last_boundary: u64,
     prev_boundary: u64,
-    /// Czy ostatni dostęp do magistrali dotyczył ROM-u (patrz `is_sequential`).
+    /// Whether the last bus access was to ROM (see `is_sequential`).
     last_was_rom: bool,
-    /// Wewnętrzny licznik adresu kartridża (adres ostatniego półsłowa przesłanego przez DMA).
+    /// Internal address counter of the cartridge (address of the last halfword transferred by DMA).
     rom_latch: u32,
-    /// Wymuszona seryjność najbliższego dostępu (DMA liczy ją sam).
+    /// Forced sequentiality of the next access (DMA works it out itself).
     seq_override: Option<bool>,
-    /// Kanały w trybie natychmiastowym, które czekają na przejęcie szyny (maska bitów).
+    /// Channels in immediate mode waiting to take over the bus (bit mask).
     pub dma_armed: u8,
-    /// Chwila (w cyklach od startu), od której czekający DMA może przejąć szynę.
+    /// The moment (in cycles since start) from which the waiting DMA may take over the bus.
     dma_due: u64,
-    /// Trwa transfer DMA; wyzwolenia innych kanałów w tym czasie czekają w kolejce.
+    /// A DMA transfer is in progress; triggers of other channels wait in the queue meanwhile.
     in_dma: bool,
     dma_pending: u8,
     dma_sound_pending: [bool; 2],
-    /// Do kiedy trwa ostatni transfer kanału (w cyklach od startu). Liczymy go od razu w całości,
-    /// więc to tu widać, że zdarzenie PPU wypadło jeszcze w jego trakcie.
+    /// Until when the channel's last transfer runs (in cycles since start). We count it at once as a whole,
+    /// so this is where it shows that a PPU event fell while it was still running.
     dma_busy_until: [u64; 4],
-    /// Ustawiane, gdy jedno nadrabianie cykli trwa już dłużej niż klatkę: kanały wyzwalające się
-    /// nawzajem dokładałyby pracy bez końca i `run_frame` nigdy by nie wrócił.
+    /// Set when a single catch-up of cycles takes longer than a frame: channels that trigger each
+    /// other would add work without end and `run_frame` would never return.
     dma_hold: bool,
-    /// Ile cykli PPU ma jeszcze do nadrobienia względem `now`.
+    /// How many cycles the PPU still has to catch up relative to `now`.
     ppu_lag: u64,
-    /// Trwa obsługa zaległych wyzwoleń – kolejne nie mogą już ruszać z jej wnętrza.
+    /// Pending triggers are being handled; further ones must not start from inside it.
     dma_draining: bool,
-    /// Ostatnio pobrany opcod: tyle zwraca odczyt spod nieużywanego adresu (open bus).
+    /// The last fetched opcode: this is what a read from an unused address returns (open bus).
     open_bus: u32,
-    /// Czy warunek przerwania klawiatury jest spełniony (przerwanie wywołuje zbocze narastające).
+    /// Whether the keypad interrupt condition is met (the interrupt is raised by the rising edge).
     key_irq: bool,
-    /// Cykle do końca trwającego transferu szeregowego (0 = brak transferu).
+    /// Cycles until the end of the serial transfer in progress (0 = no transfer).
     sio_countdown: u32,
-    /// Łącze z drugą konsolą jest włączone (zob. `link.rs`); nie jest częścią stanu zapisu.
+    /// The link with the other console is on (see `link.rs`); not part of the save state.
     pub(crate) link_on: bool,
-    /// Rola na kablu: `true` = „dziecko” (klient), `false` = „rodzic” (host). Czyta ją gra z SIOCNT.
+    /// Role on the cable: `true` = child (client), `false` = parent (host). The game reads it from SIOCNT.
     pub(crate) link_child: bool,
-    /// Własny transfer (master) rozpoczęty i oczekujący na odpowiedź.
+    /// Our own transfer (master) started and waiting for a response.
     pub(crate) link_waiting: bool,
     pub(crate) link_tx: Option<crate::link::LinkTransfer>,
-    /// Bufor prefetch ROM: czy strumień jest aktywny, adres następnego półsłowa dla CPU,
-    /// ile półsłów już pobrano i ile cykli zebrano na kolejne.
+    /// ROM prefetch buffer: whether the stream is active, the address of the next halfword for the CPU,
+    /// how many halfwords have been fetched and how many cycles collected for the next one.
     pf_active: bool,
     pf_head: u32,
     pf_len: u32,
@@ -171,7 +171,7 @@ impl SysBus {
             dma: [Dma::default(); 4],
             cycles: 0,
             next_seq: u32::MAX,
-            bios_latch: 0xE129_F000, // wartość po starcie systemu (0xDC+8)
+            bios_latch: 0xE129_F000, // value after system start (0xDC+8)
             pc_in_bios: false,
             frame_ready: false,
             open_bus: 0,
@@ -205,26 +205,26 @@ impl SysBus {
             pf_len: 0,
             pf_acc: 0,
         };
-        // Stan rejestrów po BIOS-ie: macierze afiniczne BG2/BG3 = jedność, SOUNDBIAS = 0x200.
+        // Register state after the BIOS: BG2/BG3 affine matrices = identity, SOUNDBIAS = 0x200.
         for reg in [0x20, 0x26, 0x30, 0x36] {
             bus.io[reg..reg + 2].copy_from_slice(&0x100u16.to_le_bytes());
         }
         bus.io[0x88..0x8A].copy_from_slice(&0x200u16.to_le_bytes());
         bus.io[0..2].copy_from_slice(&0x0080u16.to_le_bytes());
-        bus.io[0x300] = 1; // POSTFLG: BIOS zakończył start
+        bus.io[0x300] = 1; // POSTFLG: the BIOS has finished booting
         bus
     }
 
-    // ---- przyciski --------------------------------------------------------------
+    // ---- buttons ----------------------------------------------------------------
 
-    /// Ustawia stan przycisków (bit = 1 → wciśnięty). Może wywołać przerwanie keypad.
+    /// Sets the state of the buttons (bit = 1 → pressed). May raise the keypad interrupt.
     pub fn set_keys(&mut self, pressed: u16) {
         self.keys = pressed & 0x3FF;
         self.update_keypad_irq();
     }
 
-    /// Przerwanie klawiatury (KEYCNT): OR lub AND wybranych przycisków. Zgłaszane jest
-    /// tylko przy zmianie warunku z „fałsz" na „prawda", a nie co klatkę, gdy przycisk jest trzymany.
+    /// Keypad interrupt (KEYCNT): OR or AND of the selected buttons. It is raised
+    /// only when the condition changes from false to true, not every frame while a button is held.
     fn update_keypad_irq(&mut self) {
         let keycnt = self.io16(0x132);
         let mask = keycnt & 0x3FF;
@@ -241,21 +241,21 @@ impl SysBus {
         self.key_irq = hit;
     }
 
-    // ---- przerwania ----------------------------------------------------------------
+    // ---- interrupts ----------------------------------------------------------------
 
     pub fn raise_irq(&mut self, bit: u16) {
         self.if_ |= bit;
     }
 
-    /// Czy któreś włączone przerwanie jest zgłoszone (budzi z Halt niezależnie od IME).
+    /// Whether any enabled interrupt is raised (wakes from Halt regardless of IME).
     pub fn wake_pending(&self) -> bool {
         self.ie & self.if_ != 0
     }
 
-    // ---- czas -------------------------------------------------------------------------
+    // ---- time -------------------------------------------------------------------------
 
-    /// Przesuwa zegar peryferiów o wszystkie zebrane cykle (także te, które
-    /// DMA dolicza w trakcie).
+    /// Advances the clock of the peripherals by all collected cycles (including those that
+    /// DMA adds along the way).
     pub fn sync(&mut self) {
         let held = self.dma_hold;
         let mut spent = 0u64;
@@ -266,14 +266,14 @@ impl SysBus {
             self.advance(c);
         }
         self.dma_hold = held;
-        self.deadline = 0; // stan peryferiów się zmienił: próg liczymy od nowa w `sync_if_due`
+        self.deadline = 0; // the state of the peripherals has changed: the threshold is recomputed in `sync_if_due`
     }
 
-    /// Synchronizuje peryferia tylko wtedy, gdy coś może się wydarzyć: minął termin najbliższego
-    /// zdarzenia albo sygnał IRQ jest aktywny (wtedy liczy się każdy cykl, bo CPU przyjmie
-    /// przerwanie po ściśle określonym opóźnieniu). Wynik jest identyczny jak przy synchronizacji
-    /// po każdej instrukcji – peryferia po prostu nie są przeliczane, gdy nikt ich nie obserwuje
-    /// (odczyty I/O i zapisy wideo synchronizują same).
+    /// Synchronises the peripherals only when something can happen: the nearest event is
+    /// due or the IRQ signal is active (every cycle then counts, because the CPU takes the
+    /// interrupt after a precisely defined delay). The result is identical to synchronising
+    /// after every instruction; the peripherals are simply not computed while nobody observes them
+    /// (I/O reads and video writes synchronise by themselves).
     #[inline]
     pub fn sync_if_due(&mut self) {
         if self.cycles >= self.deadline || (self.ime && self.ie & self.if_ != 0) {
@@ -282,9 +282,9 @@ impl SysBus {
         }
     }
 
-    /// Dostęp do rejestrów I/O widzi stan peryferiów z chwili dostępu, a nie sprzed całej
-    /// instrukcji: odczyt zegara/timera/VCOUNT liczy cykle do początku cyklu dostępu, a zapis
-    /// działa po jego końcu. Bez tego timery „spóźniałyby się" o długość bieżącej instrukcji.
+    /// An access to I/O registers sees the state of the peripherals at the moment of the access, not before the
+    /// whole instruction: reading a clock/timer/VCOUNT counts cycles up to the beginning of the access cycle, and a
+    /// write works after its end. Without this, timers would "lag" by the length of the current instruction.
     #[inline]
     fn sync_before_io(&mut self, addr: u32) {
         if addr >> 24 == 4 {
@@ -292,8 +292,8 @@ impl SysBus {
         }
     }
 
-    /// Odczyt spod pustego adresu widzi, co jest na magistrali – także wartość z DMA, które
-    /// wyzwoliło się w trakcie bieżącej instrukcji, więc PPU musi być najpierw doliczone.
+    /// A read from an empty address sees what is on the bus, including a value from a DMA that
+    /// was triggered during the current instruction, so the PPU must be brought up to date first.
     #[inline]
     fn sync_before_open_bus(&mut self, addr: u32) {
         if addr >= 0x1000_0000 && !self.in_dma {
@@ -301,8 +301,8 @@ impl SysBus {
         }
     }
 
-    /// Zapis do palety/VRAM/OAM w trakcie widocznej linii musi trafić w PPU „w odpowiednim"
-    /// pikselu, więc zegar peryferiów dogania wtedy bieżący cykl (jak przy zapisie do I/O).
+    /// A write to palette/VRAM/OAM during a visible line must hit the PPU at the "right"
+    /// pixel, so the clock of the peripherals then catches up with the current cycle (as on I/O writes).
     #[inline]
     fn sync_before_video_write(&mut self, addr: u32) {
         if (5..=7).contains(&(addr >> 24)) && (self.ppu.vcount as usize) < HEIGHT {
@@ -310,8 +310,8 @@ impl SysBus {
         }
     }
 
-    /// Ile cykli można bezpiecznie przeskoczyć, gdy CPU śpi: do najbliższego zdarzenia, które
-    /// mogłoby zgłosić przerwanie (koniec fazy linii PPU, przepełnienie timera, koniec transferu SIO).
+    /// How many cycles can safely be skipped while the CPU sleeps: until the nearest event that
+    /// could raise an interrupt (end of a PPU line phase, timer overflow, end of an SIO transfer).
     pub fn cycles_until_event(&self) -> u32 {
         let mut n = Self::next_ppu_event(self.ppu.cycle) - self.ppu.cycle;
         for i in 0..4 {
@@ -331,14 +331,14 @@ impl SysBus {
         n.max(1)
     }
 
-    /// Wywoływane po każdej instrukcji CPU (po `sync`).
+    /// Called after every CPU instruction (after `sync`).
     pub fn mark_boundary(&mut self) {
         self.prev_boundary = self.last_boundary;
-        // Zebrane, jeszcze nieprzeliczone cykle też należą do bieżącej chwili.
+        // Cycles collected but not yet processed belong to the current moment too.
         self.last_boundary = self.now + self.cycles as u64;
     }
 
-    /// Ile cykli jeszcze minie, zanim zgłoszone przerwanie stanie się widoczne dla CPU.
+    /// How many more cycles pass before a raised interrupt becomes visible to the CPU.
     pub fn cycles_until_irq_visible(&self) -> u32 {
         if !(self.ime && self.ie & self.if_ != 0) {
             return 0;
@@ -347,8 +347,8 @@ impl SysBus {
         (IRQ_DELAY + last_len).saturating_sub(self.irq_age)
     }
 
-    /// Po drzemce w Halt nie ma „poprzedniej instrukcji": przerwanie, które obudziło CPU,
-    /// jest widoczne od razu po standardowym opóźnieniu, a nie dopiero po długości snu.
+    /// After sleeping in Halt there is no "previous instruction": the interrupt that woke the CPU
+    /// is visible right after the standard delay, not only after the length of the sleep.
     pub fn mark_idle_boundary(&mut self) {
         self.prev_boundary = self.now + self.cycles as u64;
         self.last_boundary = self.now + self.cycles as u64;
@@ -363,7 +363,7 @@ impl SysBus {
         self.age_irq(cycles);
     }
 
-    /// Śledzi, od jak dawna warunek przerwania jest spełniony (sygnał dochodzi do CPU z opóźnieniem).
+    /// Tracks for how long the interrupt condition has been met (the signal reaches the CPU with a delay).
     fn age_irq(&mut self, cycles: u32) {
         let raw = self.ime && self.ie & self.if_ != 0;
         self.irq_age = if raw && self.irq_raw {
@@ -374,26 +374,26 @@ impl SysBus {
         self.irq_raw = raw;
     }
 
-    /// Wywoływane po zmianie IE/IF/IME: nowo spełniony warunek zaczyna odliczanie od zera.
+    /// Called after a change of IE/IF/IME: a newly met condition starts counting from zero.
     fn irq_inputs_changed(&mut self) {
         let raw = self.ime && self.ie & self.if_ != 0;
         if !(raw && self.irq_raw) {
-            // Warunek spełniony zapisem CPU (IE/IF/IME) nie przechodzi przez synchronizator,
-            // który opóźnia sygnały ze sprzętu (nba hw-test: irq-delay).
+            // A condition met by a CPU write (IE/IF/IME) does not go through the synchroniser
+            // that delays signals from the hardware (nba hw-test: irq-delay).
             self.irq_age = if raw { IRQ_DELAY } else { 0 };
         }
         self.irq_raw = raw;
     }
 
-    // ---- port szeregowy (SIO) --------------------------------------------------------------
+    // ---- serial port (SIO) ------------------------------------------------------------------
 
-    /// Zapis SIOCNT. Bez podłączonego kabla emulujemy samotną konsolę: transfer z zegarem
-    /// wewnętrznym trwa tyle, co na sprzęcie, a odebrane dane to same jedynki (linia SI
-    /// jest podciągnięta). Dzięki temu gry czekające na koniec transferu nie zawisają.
+    /// Write to SIOCNT. Without a cable we emulate a lone console: a transfer with the internal
+    /// clock takes as long as on hardware, and the received data is all ones (the SI line
+    /// is pulled up). Thanks to this, games that wait for the end of a transfer do not hang.
     fn sio_control_written(&mut self) {
         let cnt = self.io16(0x128);
         if cnt & 0x80 == 0 {
-            self.sio_countdown = 0; // wyzerowanie bitu Start przerywa transfer
+            self.sio_countdown = 0; // clearing the Start bit aborts the transfer
             self.link_waiting = false;
             self.link_tx = None;
             return;
@@ -402,23 +402,23 @@ impl SysBus {
             return;
         }
         if self.sio_countdown != 0 || self.io16(0x134) & 0x8000 != 0 {
-            return; // transfer już trwa albo port pracuje jako GPIO/JOY
+            return; // a transfer is already in progress or the port works as GPIO/JOY
         }
         self.sio_countdown = match (cnt >> 12) & 3 {
-            // Normal 8/32 bit: 256 kHz (64 cykle/bit) lub 2 MHz (8 cykli/bit).
+            // Normal 8/32 bit: 256 kHz (64 cycles/bit) or 2 MHz (8 cycles/bit).
             mode @ (0 | 1) if cnt & 1 != 0 => {
                 let bits = if mode == 0 { 8 } else { 32 };
                 bits * if cnt & 2 != 0 { 8 } else { 64 }
             }
-            // Multi-player bez partnera: ramka 18 bitów przy 9600/38400/57600/115200 bd i jeszcze
-            // 512 cykli czekania na milczących graczy (mGBA suite: SIO timing).
+            // Multi-player without a partner: a frame of 18 bits at 9600/38400/57600/115200 bd and another
+            // 512 cycles of waiting for the silent players (mGBA suite: SIO timing).
             2 => 18 * [1748, 437, 291, 146][(cnt & 3) as usize] + 512,
-            _ => 0, // zegar zewnętrzny i UART: bez partnera nic się nie zdarzy
+            _ => 0, // external clock and UART: without a partner nothing will happen
         };
     }
 
-    /// Z włączonym łączem transfer mastera (zegar wewnętrzny w Normal, każdy start w Multi) nie
-    /// biegnie lokalnie, tylko czeka na odpowiedź od frontendu. Zwraca `true`, jeśli przejął start.
+    /// With the link on, the master's transfer (internal clock in Normal, every start in Multi) does not
+    /// run locally but waits for a response from the frontend. Returns `true` if it took over the start.
     fn link_start(&mut self, cnt: u16) -> bool {
         use crate::link::{LinkMode, LinkTransfer};
         if self.link_waiting || self.io16(0x134) & 0x8000 != 0 {
@@ -428,14 +428,14 @@ impl SysBus {
             return false;
         };
         if mode == LinkMode::Multi && self.link_child {
-            // GBATEK: w trybie Multi-Player transfer zaczyna tylko rodzic; dziecku bit Start
-            // ustawia sprzęt, więc jego własny zapis nic nie robi.
+            // GBATEK: in Multi-Player mode only the parent starts a transfer; for the child the Start bit
+            // is set by the hardware, so its own write does nothing.
             self.io[0x128] &= !0x80;
             return true;
         }
         let internal = cnt & 1 != 0;
         if mode != LinkMode::Multi && !internal {
-            return true; // slave w trybie Normal: czeka na zegar mastera (uzbrojony)
+            return true; // slave in Normal mode: waits for the master's clock (armed)
         }
         let data = match mode {
             LinkMode::Normal8 => u32::from(self.io[0x12A]),
@@ -452,9 +452,9 @@ impl SysBus {
         true
     }
 
-    /// SIOCNT w odczycie. W trybie Multi-Player z podłączonym kablem bity 2–3 to linie
-    /// terminali (GBATEK): SI (bit 2) = 0 rodzic / 1 dziecko, SD (bit 3) = 1 „wszystkie
-    /// konsole gotowe”. Gry sprawdzają je, zanim w ogóle zaczną transfer.
+    /// SIOCNT as read. In Multi-Player mode with a cable connected, bits 2–3 are the terminal
+    /// lines (GBATEK): SI (bit 2) = 0 parent / 1 child, SD (bit 3) = 1 "all
+    /// consoles ready". Games check them before they start a transfer at all.
     fn siocnt_read(&self) -> u16 {
         let cnt = self.io16(0x128);
         if self.link_on && (cnt >> 12) & 3 == 2 {
@@ -483,11 +483,11 @@ impl SysBus {
             0 => self.io[0x12A] = 0xFF,
             1 => self.io[0x120..0x124].fill(0xFF),
             _ => {
-                // Multi-player: SIOMULTI0 = własne dane, reszta graczy milczy (0xFFFF).
+                // Multi-player: SIOMULTI0 = own data, the other players are silent (0xFFFF).
                 let send = [self.io[0x12A], self.io[0x12B]];
                 self.io[0x120..0x122].copy_from_slice(&send);
                 self.io[0x122..0x128].fill(0xFF);
-                self.io[0x128] &= !0x30; // numer gracza = 0 (master)
+                self.io[0x128] &= !0x30; // player number = 0 (master)
             }
         }
         self.io[0x128] &= !0x80;
@@ -514,7 +514,7 @@ impl SysBus {
         }
     }
 
-    /// Najbliższy cykl linii, w którym PPU ma coś do zrobienia (HBlank, koniec linii).
+    /// The nearest cycle of the line in which the PPU has something to do (HBlank, end of line).
     fn next_ppu_event(cycle: u32) -> u32 {
         if cycle < Ppu::LATCH_CYCLE {
             Ppu::LATCH_CYCLE
@@ -525,8 +525,8 @@ impl SysBus {
         }
     }
 
-    /// Dorysowuje piksele bieżącej linii, które do tej chwili zdążyły wyjść z PPU. Wołane tuż
-    /// przed zmianą rejestru/pamięci, którą PPU widzi w trakcie linii. Zakłada zsynchronizowany PPU.
+    /// Draws the pixels of the current line that have left the PPU by now. Called just
+    /// before a change of a register/memory that the PPU sees mid-line. Assumes a synchronised PPU.
     fn ppu_catch_up(&mut self) {
         if (self.ppu.vcount as usize) < HEIGHT && !self.ppu.hblank {
             let x = Ppu::pixels_ready(self.ppu.cycle);
@@ -549,7 +549,7 @@ impl SysBus {
 
     fn next_line(&mut self) {
         if (self.ppu.vcount as usize) < HEIGHT {
-            self.ppu.advance_refs(&self.io); // punkty odniesienia BG2/BG3 dla następnej linii
+            self.ppu.advance_refs(&self.io); // reference points of BG2/BG3 for the next line
         }
         self.ppu.cycle = 0;
         self.ppu.hblank = false;
@@ -586,7 +586,7 @@ impl SysBus {
         s
     }
 
-    // ---- timery ------------------------------------------------------------------------
+    // ---- timers ------------------------------------------------------------------------
 
     fn timer_control(&self, i: usize) -> u8 {
         self.io[0x102 + i * 4]
@@ -600,7 +600,7 @@ impl SysBus {
         for i in 0..4 {
             let ctl = self.timer_control(i);
             if ctl & 0x80 == 0 || (ctl & 4 != 0 && i > 0) {
-                continue; // wyłączony albo zliczający przepełnienia poprzedniego
+                continue; // disabled or counting overflows of the previous one
             }
             let shift = PRESCALER_SHIFT[(ctl & 3) as usize];
             let t = &mut self.timers[i];
@@ -656,10 +656,10 @@ impl SysBus {
         let enabled = self.timer_control(i) & 0x80 != 0;
         if enabled && !self.timers[i].enabled {
             self.timers[i].counter = self.timer_reload(i);
-            // Pierwszy tick przychodzi dopiero cykl po zapisie (test timer/start-stop z nba hw-test).
+            // The first tick comes only a cycle after the write (test timer/start-stop from nba hw-test).
             self.timers[i].delay = 1;
-            // Preskaler to wspólny dzielnik zegara, który biegnie od startu konsoli: timer
-            // włączony w połowie okresu dostaje pierwszy tick wcześniej (mGBA: timer count-up).
+            // The prescaler is a shared clock divider that runs from the start of the console: a timer
+            // enabled in the middle of a period gets its first tick earlier (mGBA: timer count-up).
             let mask = (1 << PRESCALER_SHIFT[(self.timer_control(i) & 3) as usize]) - 1;
             self.timers[i].acc = (self.now + self.cycles as u64 + 1) as u32 & mask;
         }
@@ -684,7 +684,7 @@ impl SysBus {
             return;
         }
         if self.dma[ch].active {
-            return; // już włączony: zmiana innych bitów nie przeładowuje adresów
+            return; // already enabled: changing other bits does not reload the addresses
         }
         let src_mask = if ch == 0 { 0x07FF_FFFF } else { 0x0FFF_FFFF };
         let dst_mask = if ch == 3 { 0x0FFF_FFFF } else { 0x07FF_FFFF };
@@ -703,14 +703,14 @@ impl SysBus {
         ) & dst_mask;
         d.count = count;
         if (ctl >> 12) & 3 == 0 {
-            // DMA rusza dopiero 2 cykle po zapisie; do tego czasu szyna należy do CPU
-            // (mGBA suite: w kodzie z IWRAM kolejna instrukcja zdąży się wykonać).
+            // DMA starts only 2 cycles after the write; until then the bus belongs to the CPU
+            // (mGBA suite: in code from IWRAM the next instruction still gets executed).
             self.dma_armed |= 1 << ch;
             self.dma_due = self.now + self.cycles as u64 + DMA_START_DELAY;
         }
     }
 
-    /// Wołane przed każdym dostępem CPU do szyny: czekający DMA przejmuje ją, gdy minęło opóźnienie.
+    /// Called before every CPU access to the bus: a waiting DMA takes it over once the delay has passed.
     #[inline]
     fn poll_dma(&mut self) {
         if self.dma_armed != 0 && !self.in_dma && self.now + self.cycles as u64 >= self.dma_due {
@@ -718,7 +718,7 @@ impl SysBus {
         }
     }
 
-    /// Uruchamia od razu wszystkie czekające kanały (w kolejności priorytetu).
+    /// Runs all waiting channels at once (in order of priority).
     pub fn flush_dma(&mut self) {
         if self.in_dma {
             return;
@@ -738,19 +738,19 @@ impl SysBus {
         if raw == 0 { max } else { raw }
     }
 
-    /// Uruchamia kanały czekające na dane zdarzenie (1 = VBlank, 2 = HBlank).
+    /// Runs the channels waiting for the given event (1 = VBlank, 2 = HBlank).
     fn dma_trigger(&mut self, timing: u16) {
         if self.dma_hold {
             return;
         }
         if self.in_dma {
-            self.dma_pending |= 1 << timing; // trwa inny transfer – kanał ruszy po jego końcu
+            self.dma_pending |= 1 << timing; // another transfer is in progress; the channel starts after it ends
             return;
         }
         let at = self.now - self.ppu_lag;
         for ch in 0..4 {
-            // Wyzwolenie w trakcie własnego transferu przepada, jak na sprzęcie. Bez tego DMA
-            // dłuższe niż linia odpalałoby się na własnych zaległych cyklach bez końca.
+            // A trigger during the channel's own transfer is lost, as on hardware. Without this a DMA
+            // longer than a line would fire on its own pending cycles without end.
             if self.dma[ch].active
                 && (self.dma_control(ch) >> 12) & 3 == timing
                 && at >= self.dma_busy_until[ch]
@@ -760,7 +760,7 @@ impl SysBus {
         }
     }
 
-    /// Żądanie danych od FIFO `fifo` (0 = A, 1 = B) – uruchamia DMA1/DMA2 w trybie specjalnym.
+    /// Data request from FIFO `fifo` (0 = A, 1 = B): runs DMA1/DMA2 in special mode.
     fn dma_sound_request(&mut self, fifo: usize) {
         if self.in_dma {
             self.dma_sound_pending[fifo] = true;
@@ -777,13 +777,13 @@ impl SysBus {
         }
     }
 
-    /// Uruchamia kanały, których wyzwolenie przyszło w trakcie innego transferu (`finished`).
+    /// Runs the channels whose trigger came during another transfer (`finished`).
     fn run_pending_dma(&mut self, finished: usize) {
         let pending = std::mem::take(&mut self.dma_pending);
         if self.dma_draining {
-            // Transfer dłuższy niż linia dostaje nowe wyzwolenie, zanim skończy – wywoływany od
-            // razu z wnętrza siebie przepełniłby stos. Zaległe kanały czekają więc do
-            // następnego dostępu CPU; ten, który właśnie skończył, na następne zdarzenie.
+            // A transfer longer than a line gets a new trigger before it finishes; called right
+            // from inside itself it would overflow the stack. Pending channels therefore wait until
+            // the next CPU access, and the one that has just finished waits for the next event.
             for ch in (0..4).filter(|&ch| ch != finished) {
                 let timing = (self.dma_control(ch) >> 12) & 3;
                 if self.dma[ch].active && pending >> timing & 1 != 0 {
@@ -791,7 +791,7 @@ impl SysBus {
                     self.dma_due = self.now + self.cycles as u64 + 1;
                 }
             }
-            // O dane dla dźwięku FIFO poprosi ponownie samo.
+            // FIFO sound will ask for data again by itself.
             self.dma_sound_pending = [false; 2];
             return;
         }
@@ -809,9 +809,9 @@ impl SysBus {
         self.dma_draining = false;
     }
 
-    /// Odczyt źródła przez DMA. Adresy poniżej 0x02000000 (BIOS) są dla DMA nieczytelne:
-    /// zwracają zatrzask kanału i go nie zmieniają; każdy inny odczyt zatrzask odświeża.
-    /// `seq` mówi, czy dostęp do ROM-u jest seryjny (zob. `run_dma`).
+    /// Source read by DMA. Addresses below 0x02000000 (BIOS) are unreadable for DMA:
+    /// they return the channel's latch and do not change it; any other read refreshes the latch.
+    /// `seq` says whether the ROM access is sequential (see `run_dma`).
     fn dma_read(&mut self, ch: usize, src: u32, word: bool, seq: bool) -> u32 {
         let (addr, size) = if word { (src & !3, 4) } else { (src & !1, 2) };
         if addr < 0x0200_0000 {
@@ -825,9 +825,9 @@ impl SysBus {
             half | half << 16
         };
         if (8..=0xC).contains(&(addr >> 24)) {
-            // Kartridż ma własny licznik adresu: odczyt seryjny oddaje dane spod licznika + 2,
-            // a nie spod adresu z magistrali (nba hw-test: dma/burst-into-tears – po zapisie do ROM-u
-            // kolejny odczyt „kontynuuje" od adresu zapisu).
+            // The cartridge has its own address counter: a sequential read gives the data at counter + 2,
+            // not at the address from the bus (nba hw-test: dma/burst-into-tears; after a write to ROM
+            // the next read "continues" from the address of the write).
             let base = if seq {
                 self.rom_latch.wrapping_add(2)
             } else {
@@ -847,15 +847,15 @@ impl SysBus {
         v
     }
 
-    /// Czy następny dostęp DMA do ROM-u (po pierwszym) może być seryjny: licznik kartridża
-    /// nie może przekroczyć granicy 128 KiB.
+    /// Whether the next DMA access to ROM (after the first) can be sequential: the cartridge counter
+    /// must not cross a 128 KiB boundary.
     fn rom_counter_seq(&self) -> bool {
         self.rom_latch.wrapping_add(2) & 0x1_FFFF != 0
     }
 
-    /// Ustawia, czy najbliższy dostęp pod `addr` ma być policzony jako seryjny (dotyczy tylko ROM-u).
+    /// Sets whether the next access at `addr` is to be counted as sequential (applies only to ROM).
     fn set_dma_seq(&mut self, _addr: u32, seq: bool) {
-        self.seq_override = Some(seq); // regułę 128 KiB DMA stosuje samo, na liczniku kartridża
+        self.seq_override = Some(seq); // DMA applies the 128 KiB rule itself, on the cartridge counter
     }
 
     fn run_dma(&mut self, ch: usize, sound: bool) {
@@ -877,9 +877,9 @@ impl SysBus {
         if ch == 3 && (src >> 24 == 0xD || dst >> 24 == 0xD) {
             self.cart.eeprom_dma_hint(count);
         }
-        // Jeden cykl wewnętrzny przed pierwszym odczytem i jeden po ostatnim zapisie (GBATEK:
-        // 2I). Transfery wyzwalane przez PPU/APU doliczają tu jeszcze 2 cykle opóźnienia startu,
-        // które dla transferu natychmiastowego upłynęły już w `poll_dma`.
+        // One internal cycle before the first read and one after the last write (GBATEK:
+        // 2I). Transfers triggered by the PPU/APU add 2 more cycles of start delay here,
+        // which for an immediate transfer have already passed in `poll_dma`.
         let immediate = !sound && (ctl >> 12) & 3 == 0;
         self.cycles += if immediate { 1 } else { 3 };
 
@@ -890,10 +890,10 @@ impl SysBus {
         };
         let dst_mode = if sound { 2 } else { dst_ctl };
         self.in_dma = true;
-        // Kartridż ma własny licznik adresu. Pierwszy dostęp do ROM-u w transferze (odczyt ma
-        // pierwszeństwo przed zapisem) jest nieseryjny i ustawia licznik; kolejne są seryjne:
-        // licznik rośnie o rozmiar (niezależnie od kierunku adresów DMA), a gdy jego 17 młodszych
-        // bitów jest zerowych (przejście przez granicę 128 KiB), dostęp znów jest nieseryjny
+        // The cartridge has its own address counter. The first ROM access in a transfer (a read takes
+        // precedence over a write) is non-sequential and sets the counter; the next ones are sequential:
+        // the counter grows by the size (regardless of the direction of the DMA addresses), and when its 17 low
+        // bits are zero (crossing a 128 KiB boundary) the access is non-sequential again
         // (nba hw-test: bus/128kb-boundary, dma/burst-into-tears).
         let mut did_rom = false;
         let mut first_unit = true;
@@ -910,8 +910,8 @@ impl SysBus {
                 }
             }
             if first_unit && src_first && src & 0x1_FFFF == 0 && src & 0x01FE_0000 != 0 {
-                // Empirycznie (hw-test: DMA DEC 0801FFF0): transfer zaczynający się odczytem spod
-                // adresu na granicy 128 KiB (innej niż początek kartridża) trwa o 2 cykle dłużej.
+                // Empirically (hw-test: DMA DEC 0801FFF0): a transfer that begins with a read from
+                // an address on a 128 KiB boundary (other than the start of the cartridge) takes 2 cycles longer.
                 self.cycles += 2;
             }
             first_unit = false;
@@ -924,7 +924,7 @@ impl SysBus {
             if word {
                 self.write32(dst & !3, v);
             } else {
-                // 16-bitowy zapis bierze dolną lub górną połowę zatrzasku, zależnie od adresu.
+                // A 16-bit write takes the lower or upper half of the latch, depending on the address.
                 self.write16(dst & !1, (v >> ((dst & 2) * 8)) as u16);
             }
             if (8..=0xC).contains(&(dst >> 24)) {
@@ -937,9 +937,9 @@ impl SysBus {
             src = step(src, src_ctl);
             dst = step(dst, dst_mode);
         }
-        self.next_seq = u32::MAX; // pierwszy dostęp CPU po DMA jest nieseryjny
-        // Na magistrali zostaje ostatnia przesłana wartość: odczyt spod pustego adresu widzi ją,
-        // dopóki CPU nie pobierze następnego opcodu (mgba-suite: „DMA Prefetch”).
+        self.next_seq = u32::MAX; // the first CPU access after DMA is non-sequential
+        // The last transferred value stays on the bus: a read from an empty address sees it
+        // until the CPU fetches the next opcode (mgba-suite: "DMA Prefetch").
         if let Some(v) = on_bus {
             self.open_bus = v;
         }
@@ -953,7 +953,7 @@ impl SysBus {
         }
         let timing = (ctl >> 12) & 3;
         if ctl & 0x200 != 0 && timing != 0 {
-            // Powtarzanie: licznik przeładowany, adres docelowy opcjonalnie.
+            // Repeat: counter reloaded, destination address optionally.
             let reload_dst = dst_ctl == 3;
             let dst_mask = if ch == 3 { 0x0FFF_FFFF } else { 0x07FF_FFFF };
             let fresh_dst =
@@ -971,22 +971,22 @@ impl SysBus {
         }
     }
 
-    // ---- rejestry I/O -----------------------------------------------------------------------
+    // ---- I/O registers ----------------------------------------------------------------------
 
     #[inline]
     fn io16(&self, off: usize) -> u16 {
         u16::from_le_bytes([self.io[off], self.io[off + 1]])
     }
 
-    /// Które bity rejestru da się odczytać (GBATEK; zgodne z testami „I/O read” z mGBA suite).
-    /// `None` – rejestr tylko do zapisu albo nieużywane słowo: odczyt zwraca „open bus”.
+    /// Which bits of a register can be read (GBATEK; agrees with the "I/O read" tests of the mGBA suite).
+    /// `None`: a write-only register or an unused word; reading returns "open bus".
     fn io_read_mask(off: usize) -> Option<u16> {
         Some(match off {
-            0x08 | 0x0A => 0xDFFF, // BG0CNT/BG1CNT: bit 13 (zawijanie) istnieje tylko w BG2/BG3
+            0x08 | 0x0A => 0xDFFF, // BG0CNT/BG1CNT: bit 13 (wrapping) exists only in BG2/BG3
             0x48 | 0x4A => 0x3F3F, // WININ, WINOUT
             0x50 => 0x3FFF,        // BLDCNT
             0x52 => 0x1F1F,        // BLDALPHA
-            // Dźwięk: częstotliwości, długości i bit wyzwalający są tylko do zapisu.
+            // Sound: frequencies, lengths and the trigger bit are write-only.
             0x60 => 0x007F,
             0x62 | 0x68 => 0xFFC0,
             0x64 | 0x6C | 0x74 => 0x4000,
@@ -996,10 +996,10 @@ impl SysBus {
             0x7C => 0x40FF,
             0x80 => 0xFF77,
             0x82 => 0x770F,
-            // Górne połówki słów, których dolna połówka istnieje, czytają się jako zero.
+            // Upper halves of words whose lower half exists read as zero.
             0x66 | 0x6A | 0x6E | 0x76 | 0x7A | 0x7E | 0x86 | 0x8A => 0,
             0x136 | 0x142 | 0x15A | 0x206 | 0x20A | 0x302 => 0,
-            // DMA: liczniki czytają się jako zero, rejestry sterujące mają nieużywane bity.
+            // DMA: counters read as zero, control registers have unused bits.
             0xB8 | 0xC4 | 0xD0 | 0xDC => 0,
             0xBA | 0xC6 | 0xD2 => 0xF7E0,
             0xDE => 0xFFE0,
@@ -1010,35 +1010,35 @@ impl SysBus {
         })
     }
 
-    /// Rejestry portu szeregowego: to, co widać, zależy od trybu wybranego w RCNT i SIOCNT.
+    /// Serial port registers: what is visible depends on the mode selected in RCNT and SIOCNT.
     fn sio_read16(&self, off: usize) -> u16 {
         let cnt = self.io16(0x128);
         let mode = (cnt >> 12) & 3;
         let value = self.io16(off);
         match off {
-            // SIOMULTI0–3 / SIODATA32: odebrane dane w Multi-Player, rejestr danych w Normal-32.
+            // SIOMULTI0–3 / SIODATA32: received data in Multi-Player, data register in Normal-32.
             0x120..=0x126 => match mode {
                 2 => value,
                 1 if off < 0x124 => value,
                 _ => 0,
             },
             0x128 => match mode {
-                // UART: bufor odbiorczy pusty (bit 5), brak błędu i zajętości nadajnika.
+                // UART: receive buffer empty (bit 5), no error and transmitter not busy.
                 3 => (cnt & 0x7F8F) | 0x20,
                 2 => self.siocnt_read() & 0x7FFF,
                 _ => self.siocnt_read() & 0x7F8F,
             },
-            0x12A if mode == 3 => 0, // UART: nic nie przyszło
+            0x12A if mode == 3 => 0, // UART: nothing came in
             0x134 => {
                 let rcnt = value & 0xC1FF;
                 match rcnt >> 14 {
                     3 => rcnt & !0x0003,             // JOY bus
                     2 => rcnt,                       // GPIO
-                    _ if mode < 2 => rcnt & !0x000A, // Normal: linie SD i SO w stanie niskim
+                    _ if mode < 2 => rcnt & !0x000A, // Normal: lines SD and SO low
                     _ => rcnt,
                 }
             }
-            // JOY bus nie jest emulowany: zostają tylko bity, które gra sama ustawia.
+            // The JOY bus is not emulated: only the bits that the game sets itself remain.
             0x140 => value & 0x0040,
             0x150..=0x156 => 0,
             0x158 => value & 0x0030,
@@ -1083,15 +1083,15 @@ impl SysBus {
             return;
         }
         if off < 0x56 && !(4..8).contains(&off) && self.io[off] != v {
-            self.ppu_catch_up(); // zmiana rejestru wideo w trakcie linii: dokończ piksele sprzed zapisu
+            self.ppu_catch_up(); // a video register changes mid-line: finish the pixels from before the write
         }
         match off {
             0x04 => self.io[4] = v & 0x38,
             0x06 | 0x07 | 0x130 | 0x131 => {}
             0x28..=0x2F | 0x38..=0x3F => {
                 self.io[off] = v;
-                // Wewnętrzny punkt odniesienia przeładuje się na początku następnej linii
-                // (w VBlanku – na początku klatki).
+                // The internal reference point is reloaded at the beginning of the next line
+                // (in VBlank: at the beginning of the frame).
                 self.ppu.ref_written((off - 0x28) / 0x10, off & 4 != 0);
             }
             0x84 => {
@@ -1121,10 +1121,10 @@ impl SysBus {
                 self.io[off] = v;
                 self.update_keypad_irq();
             }
-            // SIOMULTI0–3 w trybie Multi-Player przyjmują tylko dane z łącza.
+            // SIOMULTI0–3 in Multi-Player mode only accept data from the link.
             0x120..=0x127 if (self.io[0x129] >> 4) & 3 == 2 => {}
             0x128 => {
-                // Numer gracza i flaga błędu (bity 4–6) są tylko do odczytu.
+                // The player number and the error flag (bits 4–6) are read-only.
                 self.io[off] = (v & !0x70) | (self.io[off] & 0x70);
                 self.sio_control_written();
             }
@@ -1145,17 +1145,17 @@ impl SysBus {
             0x205 => {
                 self.waitcnt = (self.waitcnt & 0x00FF) | ((v as u16 & 0x7F) << 8);
                 if self.waitcnt & 0x4000 == 0 {
-                    self.pf_active = false; // wyłączenie prefetch opróżnia bufor
+                    self.pf_active = false; // disabling prefetch empties the buffer
                 }
             }
             0x208 => {
                 self.ime = v & 1 != 0;
                 self.irq_inputs_changed();
             }
-            // POSTFLG: bit 0 ustawia BIOS po starcie; zapis zer go nie kasuje (nba hw-test: haltcnt).
+            // POSTFLG: the BIOS sets bit 0 after booting; writing zeros does not clear it (nba hw-test: haltcnt).
             0x300 => self.io[0x300] |= v & 1,
-            // HALTCNT: uśpienie działa tylko z kodu BIOS-u (także naszego HLE); bezpośredni zapis
-            // z gry nic nie robi (nba hw-test: haltcnt). Halt i Stop traktujemy tak samo.
+            // HALTCNT: sleeping works only from BIOS code (including our HLE); a direct write
+            // from a game does nothing (nba hw-test: haltcnt). Halt and Stop are treated the same.
             0x301 => {
                 if self.pc_in_bios {
                     self.halted = true;
@@ -1165,10 +1165,10 @@ impl SysBus {
         }
     }
 
-    // ---- mapa pamięci -----------------------------------------------------------------------
+    // ---- memory map -----------------------------------------------------------------------
 
-    /// Koszt pierwszego (nieseryjnego) i kolejnego (seryjnego) dostępu 16-bitowego do ROM-u
-    /// w obszarze `addr`, wraz z 1 cyklem bazowym. Wait states z WAITCNT (GBATEK: GBA System Control).
+    /// Cost of the first (non-sequential) and the next (sequential) 16-bit access to ROM
+    /// in the area of `addr`, including 1 base cycle. Wait states from WAITCNT (GBATEK: GBA System Control).
     fn rom_timing(&self, addr: u32) -> (u32, u32) {
         let ws = (((addr >> 24) as usize).clamp(8, 0xD) - 8) >> 1;
         let nonseq = [4, 3, 2, 8][((self.waitcnt >> (2 + 3 * ws)) & 3) as usize];
@@ -1198,16 +1198,16 @@ impl SysBus {
         (1 + nonseq, 1 + seq)
     }
 
-    /// Dostęp jest seryjny, gdy adres kontynuuje poprzedni. Cartridge ma 17-bitowy licznik adresu,
-    /// więc przejście ROM → ROM przez granicę 128 KiB zawsze jest nieseryjne; wejście w ROM
-    /// z innego obszaru (np. LDM z 0x07FFFFF8 przez 0x08000000) nie – licznik jeszcze nie ruszył
+    /// An access is sequential when the address continues the previous one. The cartridge has a 17-bit address
+    /// counter, so ROM → ROM across a 128 KiB boundary is always non-sequential; entering ROM
+    /// from another area (e.g. LDM from 0x07FFFFF8 through 0x08000000) is not, as the counter has not started yet
     /// (nba hw-test: bus/128kb-boundary).
     fn is_sequential(&mut self, addr: u32) -> bool {
         if let Some(forced) = self.seq_override.take() {
             return forced;
         }
-        // Seryjny dostęp do ROM-u wymaga, by poprzedni dostęp też szedł do kartridża (licznik adresu
-        // kartridża jest wtedy aktywny) i nie przekraczał granicy 128 KiB.
+        // A sequential ROM access requires the previous access to have gone to the cartridge too (its address
+        // counter is then active) and not to cross a 128 KiB boundary.
         let rom = (8..=0xD).contains(&(addr >> 24));
         addr == self.next_seq && !(rom && (!self.last_was_rom || addr & 0x1_FFFF == 0))
     }
@@ -1231,7 +1231,7 @@ impl SysBus {
                     3
                 }
             }
-            // Paleta i VRAM mają 16-bitową magistralę (słowo = 2 cykle), OAM – 32-bitową (zawsze 1 cykl).
+            // Palette and VRAM have a 16-bit bus (a word = 2 cycles), OAM a 32-bit one (always 1 cycle).
             5 | 6 => {
                 if wide {
                     2
@@ -1241,8 +1241,8 @@ impl SysBus {
             }
             7 => 1,
             8..=0xD => {
-                // Dostęp do danych w ROM-ie zrywa strumień prefetch (kod pobierany z bufora
-                // idzie inną ścieżką – `fetch_cost`).
+                // A data access to ROM breaks the prefetch stream (code fetched from the buffer
+                // takes another path: `fetch_cost`).
                 self.pf_active = false;
                 let (nonseq, seq_cost) = self.rom_timing(addr);
                 let first = if seq { seq_cost } else { nonseq };
@@ -1255,8 +1255,8 @@ impl SysBus {
         cost
     }
 
-    /// Prefetcher pobiera kolejne półsłowa ROM-u, gdy magistrala jest wolna (CPU wykonuje
-    /// instrukcje z RAM-u lub liczy wewnętrznie); każde trwa tyle, co dostęp seryjny.
+    /// The prefetcher fetches consecutive ROM halfwords when the bus is free (the CPU executes
+    /// instructions from RAM or computes internally); each takes as long as a sequential access.
     fn prefetch_advance(&mut self, cycles: u32) {
         if !self.pf_active {
             return;
@@ -1268,12 +1268,12 @@ impl SysBus {
             self.pf_len += 1;
         }
         if self.pf_len >= PREFETCH_CAPACITY {
-            self.pf_acc = 0; // bufor pełny: prefetcher czeka
+            self.pf_acc = 0; // buffer full: the prefetcher waits
         }
     }
 
-    /// Koszt pobrania opcodu z ROM-u przy włączonym buforze prefetch (WAITCNT bit 14).
-    /// Trafienie w bufor kosztuje 1 cykl na półsłowo; chybienie (skok) zaczyna strumień od nowa.
+    /// Cost of fetching an opcode from ROM with the prefetch buffer enabled (WAITCNT bit 14).
+    /// A hit costs 1 cycle per halfword; a miss (a jump) starts the stream anew.
     fn fetch_cost(&mut self, addr: u32, size: u32) -> u32 {
         let (nonseq, seq_cost) = self.rom_timing(addr);
         let cost;
@@ -1286,7 +1286,7 @@ impl SysBus {
                     total += 1;
                     self.prefetch_advance(1);
                 } else {
-                    // Bufor pusty: czekamy na dokończenie trwającego pobierania.
+                    // Buffer empty: we wait for the fetch in progress to finish.
                     total += seq_cost - self.pf_acc.min(seq_cost - 1);
                     self.pf_acc = 0;
                     self.pf_head += 2;
@@ -1294,7 +1294,7 @@ impl SysBus {
             }
             cost = total;
         } else {
-            // Pobranie kodu po dostępie do danych w innym obszarze nadal jest seryjne, jeśli adres jest ciągły.
+            // A code fetch after a data access in another area is still sequential if the address is continuous.
             let seq = addr == self.next_seq && !(addr & 0x1_FFFF == 0 && self.last_was_rom);
             let first = if seq { seq_cost } else { nonseq };
             cost = if size == 4 { first + seq_cost } else { first };
@@ -1308,9 +1308,9 @@ impl SysBus {
         cost
     }
 
-    /// Przelicza adres VRAM na indeks w tablicy. 0x06018000–0x0601FFFF to lustro OBJ VRAM
-    /// (0x06010000–0x06017FFF); w trybach bitmapowych (3–5) dolna połowa tego lustra
-    /// (0x06018000–0x0601BFFF) jest „dziurą": odczyt daje 0, zapis jest ignorowany
+    /// Converts a VRAM address to an array index. 0x06018000–0x0601FFFF mirrors OBJ VRAM
+    /// (0x06010000–0x06017FFF); in the bitmap modes (3–5) the lower half of that mirror
+    /// (0x06018000–0x0601BFFF) is a "hole": reads give 0, writes are ignored
     /// (nba hw-test: ppu/vram-mirror).
     fn vram_index(&self, addr: u32) -> Option<usize> {
         let a = addr as usize & 0x1_FFFF;
@@ -1337,7 +1337,7 @@ impl SysBus {
                 } else if self.pc_in_bios {
                     u16::from_le_bytes([self.bios[i], self.bios[i + 1]])
                 } else {
-                    // Ochrona odczytu: spoza BIOS-u widać tylko ostatnio pobrany opcod.
+                    // Read protection: from outside the BIOS only the last fetched opcode is visible.
                     (self.bios_latch >> ((a & 2) * 8)) as u16
                 }
             }
@@ -1368,7 +1368,7 @@ impl SysBus {
                 let i = (a & 0x3FF) as usize;
                 u16::from_le_bytes([self.oam[i], self.oam[i + 1]])
             }
-            // Szybka ścieżka: zwykły ROM poza oknem GPIO (0x080000C4–C9) i poza EEPROM (0x0D…).
+            // Fast path: ordinary ROM outside the GPIO window (0x080000C4–C9) and outside EEPROM (0x0D…).
             8..=0xC if (a & 0x01FF_FFFF).wrapping_sub(0xC0) >= 0x10 => {
                 self.cart.rom_read16(a & 0x01FF_FFFF)
             }
@@ -1379,7 +1379,7 @@ impl SysBus {
                     .gpio_read(off)
                     .unwrap_or_else(|| self.cart.rom_read16(off))
             }
-            // SRAM ma 8-bitową szynę i widzi pełny adres, także nieparzysty.
+            // SRAM has an 8-bit bus and sees the full address, odd ones too.
             0xE | 0xF => {
                 let b = self.cart.backup_read8(addr) as u16;
                 b | b << 8
@@ -1388,7 +1388,7 @@ impl SysBus {
         }
     }
 
-    /// Odczyt spod nieużywanego adresu zwraca to, co wisi na magistrali: ostatnio pobrany opcod.
+    /// A read from an unused address returns what is left on the bus: the last fetched opcode.
     fn open_bus16(&self, addr: u32) -> u16 {
         (self.open_bus >> ((addr & 2) * 8)) as u16
     }
@@ -1439,7 +1439,7 @@ impl SysBus {
                     self.io_write8((addr & 0x3FF) as usize, v);
                 }
             }
-            // 8-bitowe zapisy do palety i VRAM tła duplikują bajt na całe półsłowo; OAM je ignoruje.
+            // 8-bit writes to the palette and background VRAM duplicate the byte over the whole halfword; OAM ignores them.
             5 => {
                 self.ppu_catch_up();
                 let i = (addr & 0x3FE) as usize;
@@ -1481,8 +1481,8 @@ impl SysBus {
                 if a & 0x00FF_FFFF < IO_SIZE as u32 {
                     let off = (a & 0x3FF) as usize;
                     if off == 0x128 {
-                        // SIOCNT: zapis półsłowa jest niepodzielny – tryb (starszy bajt) musi być
-                        // znany, zanim młodszy bajt z bitem Start uruchomi transfer.
+                        // SIOCNT: a halfword write is indivisible; the mode (high byte) must be
+                        // known before the low byte with the Start bit starts a transfer.
                         self.io_write8(off + 1, bytes[1]);
                         self.io_write8(off, bytes[0]);
                     } else {
@@ -1621,7 +1621,7 @@ impl Bus for SysBus {
     }
 
     fn set_bios_latch(&mut self, value: u32) {
-        // Wywoływane na początku każdej funkcji HLE: od tej chwili „kod BIOS-u" działa w naszym imieniu.
+        // Called at the beginning of every HLE function: from now on "BIOS code" acts on our behalf.
         self.bios_latch = value;
         self.pc_in_bios = true;
     }
@@ -1635,8 +1635,8 @@ impl Bus for SysBus {
     }
 
     fn idle(&mut self, cycles: u32) {
-        // W cyklach wewnętrznych CPU nie potrzebuje szyny: czekający DMA może ją przejąć w ich
-        // trakcie, a reszta tych cykli upływa równolegle z transferem.
+        // In internal cycles the CPU does not need the bus: a waiting DMA can take it over during
+        // them, and the rest of those cycles passes in parallel with the transfer.
         if self.dma_armed != 0 && !self.in_dma {
             let now = self.now + self.cycles as u64;
             if now + u64::from(cycles) > self.dma_due {
@@ -1647,8 +1647,8 @@ impl Bus for SysBus {
         }
         self.cycles += cycles;
         self.prefetch_advance(cycles);
-        // „Prefetch Disable Bug” (GBATEK): bez bufora prefetch pobranie opcodu z ROM-u po cyklu
-        // wewnętrznym (MUL, przesunięcie o rejestr, LDR…) jest nieseryjne.
+        // "Prefetch Disable Bug" (GBATEK): without the prefetch buffer, an opcode fetch from ROM after an internal
+        // cycle (MUL, shift by register, LDR…) is non-sequential.
         if self.waitcnt & 0x4000 == 0 {
             self.next_seq = u32::MAX;
         }
@@ -1661,7 +1661,7 @@ impl Bus for SysBus {
 }
 
 impl Snapshot for SysBus {
-    /// BIOS i ROM nie są zapisywane (stałe). Stan przycisków ustawia frontend co klatkę.
+    /// BIOS and ROM are not stored (constant). The frontend sets the buttons every frame.
     fn save(&self, w: &mut StateWriter) {
         w.bytes(&self.ewram);
         w.bytes(&self.iwram);
@@ -1694,8 +1694,8 @@ impl Snapshot for SysBus {
         w.u32(self.open_bus);
         w.bool(self.last_was_rom);
         w.u32(self.rom_latch);
-        // Dawne pola „kredytu” DMA – zostają w formacie, żeby stare stany nadal się wczytywały.
-        // Czekającego DMA tu nie ma: `run_frame` kończy go przed zapisaniem stanu.
+        // Former DMA "credit" fields; they stay in the format so that old states can still be loaded.
+        // There is no waiting DMA here: `run_frame` finishes it before the state is saved.
         w.u32(0);
         w.bool(false);
         w.bool(self.key_irq);
@@ -1745,7 +1745,7 @@ impl Snapshot for SysBus {
         self.open_bus = r.u32();
         self.last_was_rom = r.bool();
         self.rom_latch = r.u32();
-        let _ = (r.u32(), r.bool()); // dawne pola „kredytu” DMA
+        let _ = (r.u32(), r.bool()); // former DMA "credit" fields
         self.dma_armed = 0;
         self.key_irq = r.bool();
         self.sio_countdown = r.u32();
@@ -1756,7 +1756,7 @@ impl Snapshot for SysBus {
         self.pf_head = r.u32();
         self.pf_len = r.u32().min(PREFETCH_CAPACITY);
         self.pf_acc = r.u32();
-        self.dma_busy_until = [0; 4]; // czas mógł się cofnąć (przewijanie)
+        self.dma_busy_until = [0; 4]; // time may have gone back (rewinding)
         self.ppu.load(r);
         self.apu.load(r);
         self.cart.load(r);
@@ -1821,7 +1821,7 @@ mod tests {
         b.raise_irq(IRQ_VBLANK);
         b.write16(0x0400_0200, IRQ_VBLANK);
         assert!(!b.irq_pending());
-        // STR włączający IME: instrukcja po nim zdąży się jeszcze wykonać.
+        // STR that enables IME: the instruction after it still gets executed.
         b.mark_boundary();
         b.advance(1);
         b.write16(0x0400_0208, 1);
@@ -1838,11 +1838,11 @@ mod tests {
         b.write16(0x0400_0200, IRQ_VBLANK);
         b.write16(0x0400_0208, 1);
         b.mark_boundary();
-        b.raise_irq(IRQ_VBLANK); // zgłoszenie ze sprzętu w trakcie instrukcji
+        b.raise_irq(IRQ_VBLANK); // raised by the hardware during an instruction
         for cycle in 0..4 {
             b.advance(1);
             b.mark_boundary();
-            assert!(!b.irq_pending(), "za wcześnie (cykl {cycle})");
+            assert!(!b.irq_pending(), "too early (cycle {cycle})");
         }
         b.advance(1);
         b.mark_boundary();
@@ -1873,9 +1873,9 @@ mod tests {
         let mut b = bus();
         b.write16(0x0400_0100, 0xFFF0); // reload
         b.write16(0x0400_0102, 0x00C0); // enable + IRQ, prescaler 1
-        b.advance(0x18); // pierwszy tick dopiero po 1 cyklu opóźnienia startu
+        b.advance(0x18); // first tick only after 1 cycle of start delay
         assert_eq!(b.if_ & (IRQ_TIMER0), IRQ_TIMER0);
-        assert_eq!(b.read16(0x0400_0100), 0xFFF7); // przepełnienie po 0x10 tickach, potem 7 od reload
+        assert_eq!(b.read16(0x0400_0100), 0xFFF7); // overflow after 0x10 ticks, then 7 from the reload
     }
 
     #[test]
@@ -1897,13 +1897,13 @@ mod tests {
         b.write32(0x0400_00D4, 0x0200_0000); // DMA3SAD
         b.write32(0x0400_00D8, 0x0200_0100); // DMA3DAD
         b.write32(0x0400_00DC, 0x8000_0002);
-        b.idle(2); // 2 jednostki, enable, natychmiast
+        b.idle(2); // 2 units, enable, immediate
         assert_eq!(b.read16(0x0200_0100), 0x1111);
         assert_eq!(b.read16(0x0200_0102), 0x2222);
         assert_eq!(
             b.read16(0x0400_00DE) & 0x8000,
             0,
-            "DMA wyłącza się po transferze"
+            "DMA turns off after the transfer"
         );
     }
 
@@ -1913,7 +1913,7 @@ mod tests {
         b.write32(0x0200_0000, 0xAABB_CCDD);
         b.write32(0x0400_00D4, 0x0200_0000);
         b.write32(0x0400_00D8, 0x0200_0200);
-        b.write16(0x0400_00DC, 1); // jedna jednostka
+        b.write16(0x0400_00DC, 1); // one unit
         // enable | repeat | 32-bit | timing = HBlank (2 << 12)
         b.write16(0x0400_00DE, 0x8000 | 0x0200 | 0x0400 | (2 << 12));
         b.advance(CYCLES_VISIBLE);
@@ -1931,16 +1931,16 @@ mod tests {
 
     #[test]
     fn code_fetch_after_rom_data_access_is_nonsequential() {
-        // LDR z literału w ROM-ie: adres kolejnego opcodu jest ciągły, ale po dostępie do danych
-        // pobranie kodu jest nieseryjne (nba: pipe.access = Nonsequential; hw-test haltcnt TIME ROM).
+        // LDR from a literal in ROM: the address of the next opcode is continuous, but after a data access
+        // the code fetch is non-sequential (nba: pipe.access = Nonsequential; hw-test haltcnt TIME ROM).
         let mut b = bus();
         b.fetch32(0x0800_0000);
-        b.read32(0x0800_0100); // dane
+        b.read32(0x0800_0100); // data
         b.cycles = 0;
-        b.fetch32(0x0800_0104); // kontynuacja adresu danych
-        assert_eq!(b.cycles, 8); // N + S zamiast S + S
+        b.fetch32(0x0800_0104); // continues the data address
+        assert_eq!(b.cycles, 8); // N + S instead of S + S
         b.cycles = 0;
-        b.fetch32(0x0800_0108); // dalej już seryjnie
+        b.fetch32(0x0800_0108); // sequential from here on
         assert_eq!(b.cycles, 6);
     }
 
@@ -1954,7 +1954,7 @@ mod tests {
         b.read16(0x0800_0002); // seq: 1 + 2
         assert_eq!(b.cycles, 3);
         b.write16(0x0400_0204, 0x0010); // WS0 seq = 1
-        b.read16(0x0800_0002); // dostęp do IO przerwał sekwencję
+        b.read16(0x0800_0002); // the IO access broke the sequence
         b.cycles = 0;
         b.read16(0x0800_0004);
         assert_eq!(b.cycles, 2);
@@ -1963,11 +1963,11 @@ mod tests {
     #[test]
     fn keypad_irq_fires_on_rising_edge_only() {
         let mut b = bus();
-        b.write16(0x0400_0132, 0x4000 | 0x0001); // przerwanie na A
+        b.write16(0x0400_0132, 0x4000 | 0x0001); // interrupt on A
         b.set_keys(1);
         assert_ne!(b.if_ & IRQ_KEYPAD, 0);
         b.if_ = 0;
-        b.set_keys(1); // przycisk wciąż trzymany – bez nowego przerwania
+        b.set_keys(1); // button still held: no new interrupt
         assert_eq!(b.if_ & IRQ_KEYPAD, 0);
         b.set_keys(0);
         b.set_keys(1);
@@ -1987,15 +1987,11 @@ mod tests {
     #[test]
     fn serial_transfer_without_partner_completes_with_ones_and_irq() {
         let mut b = bus();
-        // Normal 8 bit, zegar wewnętrzny 2 MHz, IRQ, Start.
+        // Normal 8 bit, internal clock 2 MHz, IRQ, Start.
         b.write16(0x0400_0128, 0x4000 | 0x0080 | 0x0003);
         assert_ne!(b.read16(0x0400_0128) & 0x80, 0);
         b.advance(8 * 8);
-        assert_eq!(
-            b.read16(0x0400_0128) & 0x80,
-            0,
-            "Start powinien się wyzerować"
-        );
+        assert_eq!(b.read16(0x0400_0128) & 0x80, 0, "Start should be cleared");
         assert_eq!(b.read8(0x0400_012A), 0xFF);
         assert_ne!(b.if_ & IRQ_SERIAL, 0);
     }
@@ -2003,7 +1999,7 @@ mod tests {
     #[test]
     fn serial_control_halfword_write_uses_the_new_mode() {
         let mut b = bus();
-        // Najpierw tryb Normal 8 bit, potem jednym zapisem Normal 32 bit + Start: tryb ma być nowy.
+        // First Normal 8 bit mode, then Normal 32 bit + Start in one write: the mode must be the new one.
         b.write16(0x0400_0128, 0);
         b.write16(0x0400_0128, 0x1000 | 0x0080 | 0x0003);
         b.advance(32 * 8);
@@ -2037,10 +2033,10 @@ mod tests {
         let mut b = bus();
         for (reg, visible) in [(0x008, 0xDFFF), (0x048, 0x3F3F), (0x064, 0x4000)] {
             b.write16(0x0400_0000 + reg, 0xFFFF);
-            assert_eq!(b.read16(0x0400_0000 + reg), visible, "rejestr {reg:#x}");
+            assert_eq!(b.read16(0x0400_0000 + reg), visible, "register {reg:#x}");
         }
-        assert_eq!(b.read16(0x0400_00B8), 0, "licznik DMA czyta się jako zero");
-        assert_eq!(b.read16(0x0400_0066), 0, "górna połówka SOUND1CNT_X");
+        assert_eq!(b.read16(0x0400_00B8), 0, "the DMA counter reads as zero");
+        assert_eq!(b.read16(0x0400_0066), 0, "upper half of SOUND1CNT_X");
     }
 
     #[test]
@@ -2048,13 +2044,13 @@ mod tests {
         let mut b = bus();
         b.write16(0x0400_0128, 0x2000); // Multi-Player
         b.write16(0x0400_0120, 0xFFFF);
-        assert_eq!(b.read16(0x0400_0120), 0, "SIOMULTI0 jest tylko do odczytu");
+        assert_eq!(b.read16(0x0400_0120), 0, "SIOMULTI0 is read-only");
         b.write16(0x0400_0128, 0x1000); // Normal 32
         b.write32(0x0400_0120, 0x1234_5678);
         assert_eq!(b.read32(0x0400_0120), 0x1234_5678);
         b.write16(0x0400_0128, 0x3000); // UART
-        assert_eq!(b.read16(0x0400_0128), 0x3020, "bufor odbiorczy pusty");
-        b.write16(0x0400_0128, 0x0000); // Normal 8: SD i SO czytają się jako 0
+        assert_eq!(b.read16(0x0400_0128), 0x3020, "receive buffer empty");
+        b.write16(0x0400_0128, 0x0000); // Normal 8: SD and SO read as 0
         b.write16(0x0400_0134, 0x00FF);
         assert_eq!(b.read16(0x0400_0134), 0x00F5);
     }
@@ -2062,17 +2058,17 @@ mod tests {
     #[test]
     fn prefetch_buffer_makes_sequential_code_fetches_cheap() {
         let mut b = bus();
-        b.write16(0x0400_0204, 0x4000); // prefetch włączony, WS0 domyślne (4/2)
+        b.write16(0x0400_0204, 0x4000); // prefetch enabled, WS0 default (4/2)
         b.cycles = 0;
         b.fetch16(0x0800_0000); // chybienie: 1 + 4
         assert_eq!(b.cycles, 5);
-        b.idle(12); // prefetcher dobiera 4 półsłowa (po 3 cykle)
+        b.idle(12); // the prefetcher fetches 4 halfwords (3 cycles each)
         b.cycles = 0;
         for i in 1..=4 {
             b.fetch16(0x0800_0000 + i * 2);
         }
-        assert_eq!(b.cycles, 4, "trafienia w bufor kosztują 1 cykl");
-        // Skok daleko: strumień zaczyna się od nowa.
+        assert_eq!(b.cycles, 4, "buffer hits cost 1 cycle");
+        // A long jump: the stream starts anew.
         b.cycles = 0;
         b.fetch16(0x0800_1000);
         assert_eq!(b.cycles, 5);
@@ -2084,7 +2080,7 @@ mod tests {
         b.write16(0x0400_0204, 0x4000);
         b.fetch16(0x0800_0000);
         b.cycles = 0;
-        b.fetch16(0x0800_0002); // nic nie zdążyło się pobrać: pełny koszt seryjny
+        b.fetch16(0x0800_0002); // nothing has been fetched yet: full sequential cost
         assert_eq!(b.cycles, 3);
     }
 
@@ -2099,26 +2095,26 @@ mod tests {
         b.fetch16(0x0800_0002);
         assert_eq!(
             b.cycles, 5,
-            "po zerwaniu strumienia pobranie jest nieseryjne"
+            "after the stream is broken, the fetch is non-sequential"
         );
     }
 
     #[test]
     fn rom_boundary_128k_breaks_sequence_only_between_rom_accesses() {
         let mut b = bus();
-        // ROM → ROM przez granicę 128 KiB: nieseryjnie (1 + 4 + 1 + 2 dla słowa).
+        // ROM → ROM across a 128 KiB boundary: non-sequential (1 + 4 + 1 + 2 for a word).
         b.read32(0x0801_FFFC);
         b.cycles = 0;
         b.read32(0x0802_0000);
         assert_eq!(b.cycles, 8);
-        // OAM → ROM pod ciągłym adresem: licznik kartridża nie był aktywny, więc nieseryjnie.
+        // OAM → ROM at a continuous address: the cartridge counter was not active, so non-sequential.
         b.read32(0x0700_03FC);
         b.next_seq = 0x0800_0000;
         b.last_was_rom = false;
         b.cycles = 0;
         b.read32(0x0800_0000);
         assert_eq!(b.cycles, 8);
-        // ROM → ROM pod ciągłym adresem (nie na granicy 128 KiB): seryjnie.
+        // ROM → ROM at a continuous address (not on a 128 KiB boundary): sequential.
         b.cycles = 0;
         b.read32(0x0800_0004);
         assert_eq!(b.cycles, 6);
@@ -2131,16 +2127,16 @@ mod tests {
         b.write32(0x0400_00D4, 0x0300_0000); // DMA3 src
         b.write32(0x0400_00D8, 0x0300_0100); // dst
         b.write32(0x0400_00DC, 0x8400_0001);
-        b.idle(2); // 32-bit, 1 jednostka, enable
+        b.idle(2); // 32-bit, 1 unit, enable
         assert_eq!(b.read32(0x0300_0100), 0xDEAD_C0DE);
-        b.write32(0x0400_00D4, 0x0000_0000); // źródło w BIOS-ie
+        b.write32(0x0400_00D4, 0x0000_0000); // source in the BIOS
         b.write32(0x0400_00D8, 0x0300_0200);
         b.write32(0x0400_00DC, 0x8400_0001);
         b.idle(2);
         assert_eq!(
             b.read32(0x0300_0200),
             0xDEAD_C0DE,
-            "BIOS jest nieczytelny dla DMA – wraca zatrzask"
+            "the BIOS is unreadable for DMA: the latch comes back"
         );
     }
 
@@ -2156,14 +2152,14 @@ mod tests {
     #[test]
     fn prescaled_timers_tick_on_a_shared_divider() {
         let mut b = bus();
-        b.advance(63); // włączony cykl przed granicą podzielnika /64
+        b.advance(63); // enabled a cycle before the /64 divider boundary
         b.write16(0x0400_0102, 0x0081);
         let enabled_at = b.now;
         b.advance(64 - (enabled_at % 64) as u32);
         assert_eq!(
             b.read16(0x0400_0100),
             1,
-            "pierwszy tick na granicy, nie po 64"
+            "first tick on the boundary, not after 64"
         );
         b.advance(64);
         assert_eq!(b.read16(0x0400_0100), 2);
@@ -2174,7 +2170,7 @@ mod tests {
         let mut b = bus();
         b.write8(0x0400_0301, 0);
         assert!(!b.halted);
-        b.set_bios_latch(0); // kod BIOS-u (HLE) działa w naszym imieniu
+        b.set_bios_latch(0); // BIOS code (HLE) acts on our behalf
         b.write8(0x0400_0301, 0);
         assert!(b.halted);
     }

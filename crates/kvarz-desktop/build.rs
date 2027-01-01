@@ -1,8 +1,8 @@
-//! Na Windowsie dokłada do pliku .exe ikonę, opis i manifest. Na innych systemach nic nie robi.
+//! On Windows adds an icon, a description and a manifest to the .exe file. Does nothing on other systems.
 
-/// `consoleAllocationPolicy = detached` (Windows 11 24H2+): po dwukliku system w ogóle nie tworzy
-/// okna konsoli, a uruchomienie z terminala nadal z niego korzysta. Starsze Windowsy to pole
-/// ignorują – tam konsolę zamyka `console.rs`.
+/// `consoleAllocationPolicy = detached` (Windows 11 24H2+): after a double click the system does not create
+/// a console window at all, while a start from a terminal still uses it. Older versions of Windows ignore
+/// this field; there `console.rs` closes the console.
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">

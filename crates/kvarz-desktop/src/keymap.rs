@@ -1,13 +1,13 @@
-//! Przypisanie klawiszy: każdej akcji (przyciski GBA i skróty emulatora) odpowiada dokładnie jeden
-//! klawisz. Przypisanie klawisza już zajętego zamienia je miejscami, więc nigdy nie powstaje
-//! konflikt ani akcja bez klawisza. Zapis w pliku ustawień: `key_<id>=<nazwa klawisza egui>`.
+//! Key assignment: every action (GBA buttons and emulator shortcuts) has exactly one
+//! key. Assigning a key already in use swaps the two, so there is never
+//! a conflict or an action without a key. In the settings file: `key_<id>=<egui key name>`.
 
 use eframe::egui::Key;
 use gba_core::gba::key;
 
 use crate::i18n::t;
 
-/// Akcja, do której można przypisać klawisz.
+/// An action to which a key can be assigned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     // Przyciski konsoli.
@@ -21,7 +21,7 @@ pub enum Action {
     R,
     Start,
     Select,
-    // Skróty emulatora.
+    // Emulator shortcuts.
     Pause,
     FrameAdvance,
     Reset,
@@ -39,7 +39,7 @@ pub enum Action {
     TurboToggle,
     TurboHold,
     Rewind,
-    // Czujniki w kartridżu (żyroskop, przechyłomierz, światło).
+    // Sensors in the cartridge (gyroscope, tilt sensor, light).
     TiltLeft,
     TiltRight,
     TiltUp,
@@ -85,14 +85,14 @@ impl Action {
         Action::LightUp,
     ];
 
-    /// Pierwsze 10 akcji to przyciski konsoli, reszta to skróty emulatora.
+    /// The first 10 actions are console buttons, the others emulator shortcuts.
     pub const CONSOLE_BUTTONS: usize = 10;
 
     fn index(self) -> usize {
         Self::ALL.iter().position(|a| *a == self).unwrap_or(0)
     }
 
-    /// Nazwa pokazywana w ustawieniach i pomocy.
+    /// Name shown in the settings and the help.
     pub fn label(self) -> &'static str {
         match self {
             Action::Up => t("D-pad up"),
@@ -131,7 +131,7 @@ impl Action {
         }
     }
 
-    /// Stały identyfikator w pliku ustawień.
+    /// Fixed identifier in the settings file.
     pub(crate) fn id(self) -> &'static str {
         match self {
             Action::Up => "up",
@@ -208,7 +208,7 @@ impl Action {
         }
     }
 
-    /// Bit przycisku GBA (`None` dla skrótów emulatora).
+    /// Bit of the GBA button (`None` for emulator shortcuts).
     pub fn console_bit(self) -> Option<u16> {
         Some(match self {
             Action::Up => key::UP,
@@ -226,8 +226,8 @@ impl Action {
     }
 }
 
-/// Klawisze zarezerwowane na stałe: wybór slotu 1–9, Esc (wyjście z pełnego ekranu / anulowanie)
-/// i Ctrl+O. Nie można ich przypisać do akcji.
+/// Permanently reserved keys: slot choice 1–9, Esc (leaving full screen / cancelling)
+/// and Ctrl+O. They cannot be assigned to actions.
 pub fn is_reserved(k: Key) -> bool {
     matches!(
         k,
@@ -244,7 +244,7 @@ pub fn is_reserved(k: Key) -> bool {
     )
 }
 
-/// Czytelna nazwa klawisza do pokazania w interfejsie.
+/// Readable key name to show in the interface.
 pub fn key_name(k: Key) -> String {
     match k {
         Key::ArrowUp => "Up".into(),
@@ -276,13 +276,13 @@ impl Keymap {
         self.keys[a.index()]
     }
 
-    /// Nazwa klawisza przypisanego do akcji (do podpowiedzi).
+    /// Name of the key assigned to an action (for hints).
     pub fn name(&self, a: Action) -> String {
         key_name(self.get(a))
     }
 
-    /// Przypisuje klawisz; jeśli był zajęty, tamta akcja dostaje poprzedni klawisz tej.
-    /// Zwraca `false` dla klawiszy zarezerwowanych (nic się nie zmienia).
+    /// Assigns a key; if it was in use, the other action gets this one's previous key.
+    /// Returns `false` for reserved keys (nothing changes).
     pub fn set(&mut self, a: Action, k: Key) -> bool {
         if is_reserved(k) {
             return false;
@@ -295,7 +295,7 @@ impl Keymap {
         true
     }
 
-    /// Akcja, która ma przypisany ten klawisz.
+    /// The action that has this key assigned.
     pub fn action_for(&self, k: Key) -> Option<Action> {
         Action::ALL.iter().copied().find(|a| self.get(*a) == k)
     }
@@ -304,7 +304,7 @@ impl Keymap {
         *self == Self::default()
     }
 
-    /// Wiersze `key_<id>=<klawisz>` do pliku ustawień (tylko zmienione względem domyślnych).
+    /// Lines `key_<id>=<key>` for the settings file (only those changed from the default).
     pub fn to_lines(&self) -> String {
         let mut out = String::new();
         for a in Action::ALL {
@@ -315,7 +315,7 @@ impl Keymap {
         out
     }
 
-    /// Wczytuje jeden wiersz ustawień; zwraca `true`, jeśli rozpoznano i zastosowano.
+    /// Reads one line of the settings; returns `true` if it was recognised and applied.
     pub fn parse_line(&mut self, key: &str, value: &str) -> bool {
         let Some(id) = key.strip_prefix("key_") else {
             return false;
@@ -353,7 +353,7 @@ mod tests {
     #[test]
     fn taking_a_used_key_swaps_the_two_actions() {
         let mut m = Keymap::default();
-        assert!(m.set(Action::A, Key::Z)); // Z należało do B
+        assert!(m.set(Action::A, Key::Z)); // Z belonged to B
         assert_eq!(m.get(Action::A), Key::Z);
         assert_eq!(m.get(Action::B), Key::X);
     }

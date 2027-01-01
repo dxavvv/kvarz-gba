@@ -1,7 +1,7 @@
-//! Testy na ROM-ach sprzętowych z repozytorium nba-emu/hw-test (wyniki zmierzone na prawdziwym GBA).
+//! Tests on the hardware ROMs from the nba-emu/hw-test repository (results measured on a real GBA).
 //!
-//! Ustaw `KVARZ_HW_TESTS` na katalog z klonem repozytorium (`git clone https://github.com/nba-emu/hw-test`).
-//! ROM-y drukują wyniki tekstem (libgba), więc czytamy tekst z mapy kafelków BG0 i szukamy linii „PASS".
+//! Set `KVARZ_HW_TESTS` to the directory with a clone of the repository (`git clone https://github.com/nba-emu/hw-test`).
+//! The ROMs print their results as text (libgba), so we read the text from the BG0 tile map and look for "PASS" lines.
 
 use std::path::PathBuf;
 
@@ -32,17 +32,17 @@ fn screen_text(rom: &str, frames: usize) -> Option<String> {
     Some(text)
 }
 
-/// Sprawdza, że każda z podanych etykiet ma na ekranie wynik PASS.
+/// Checks that each of the given labels has the result PASS on the screen.
 fn expect_pass(rom: &str, labels: &[&str]) {
     let Some(text) = screen_text(rom, 300) else {
-        eprintln!("pominięto {rom}: brak KVARZ_HW_TESTS");
+        eprintln!("skipped {rom}: KVARZ_HW_TESTS is not set");
         return;
     };
     for label in labels {
         let line = text
             .lines()
             .find(|l| l.trim_start().starts_with(label))
-            .unwrap_or_else(|| panic!("{rom}: brak linii „{label}”\n{text}"));
+            .unwrap_or_else(|| panic!("{rom}: no line \"{label}\"\n{text}"));
         assert!(line.contains("PASS"), "{rom}: {line}\n{text}");
     }
 }
@@ -87,7 +87,7 @@ fn dma_latch_start_delay_and_forced_nonsequential() {
 
 #[test]
 fn haltcnt_semantics() {
-    // Bezpośredni zapis nie usypia, ale CpuSet/DMA przez BIOS tak; POSTFLG przeżywa zapis zer.
+    // A direct write does not put the CPU to sleep, but CpuSet/DMA through the BIOS does; POSTFLG survives writing zeros.
     expect_pass(
         "haltcnt/haltcnt.gba",
         &[
@@ -119,9 +119,9 @@ fn vram_mirroring_in_tile_and_bitmap_modes() {
     );
 }
 
-/// FuzzARM (DenSinH/FuzzARM): tysiące losowych instrukcji ARM/Thumb porównanych z wynikami
-/// ze sprzętu. Po sukcesie ROM zatrzymuje się w pętli „End of testing" (następna instrukcja = 0x080000F0, R12 = 0);
-/// przy błędzie drukuje „Failed test" i staje gdzie indziej. `KVARZ_FUZZARM` = katalog z ROM-ami.
+/// FuzzARM (DenSinH/FuzzARM): thousands of random ARM/Thumb instructions compared with results
+/// from hardware. On success the ROM stops in the "End of testing" loop (next instruction = 0x080000F0, R12 = 0);
+/// on an error it prints "Failed test" and stops elsewhere. `KVARZ_FUZZARM` = directory with the ROMs.
 #[test]
 fn fuzzarm_random_instruction_tests() {
     let Some(dir) = std::env::var_os("KVARZ_FUZZARM").map(PathBuf::from) else {
@@ -129,7 +129,7 @@ fn fuzzarm_random_instruction_tests() {
     };
     for rom in ["FuzzARM.gba", "THUMB_DataProcessing.gba"] {
         let mut gba = Gba::new(
-            std::fs::read(dir.join(rom)).expect("odczyt ROM-u"),
+            std::fs::read(dir.join(rom)).expect("could not read the ROM"),
             None,
             true,
         );
@@ -139,7 +139,7 @@ fn fuzzarm_random_instruction_tests() {
         assert_eq!(
             (gba.cpu.next_instruction_addr(), gba.cpu.regs.get(12)),
             (0x0800_00F0, 0),
-            "{rom}: testy nie przeszły do końca"
+            "{rom}: the tests did not run to the end"
         );
     }
 }
@@ -150,7 +150,7 @@ fn dma_burst_into_tears_and_128kb_boundary() {
         "dma/burst-into-tears/burst-into-tears.gba",
         &["1ST VALUE", "2ND VALUE", "DMA TIME"],
     );
-    // Konsola przewija się (24 wyniki na 20 wierszy), więc widać tylko wiersze DMA.
+    // The console scrolls (24 results on 20 lines), so only the DMA lines are visible.
     let rows = [
         "07FFFFF8", "080003F8", "0801FFF0", "0801FFF8", "0803FFF0", "0803FFF8",
     ];
