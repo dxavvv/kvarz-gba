@@ -27,8 +27,8 @@ const IRQ_DELAY: u32 = 3;
 const PRESCALER_SHIFT: [u32; 4] = [0, 6, 8, 10];
 /// How many cycles after enabling an immediate DMA the bus still belongs to the CPU.
 const DMA_START_DELAY: u64 = 2;
-/// Capacity of the cartridge prefetch buffer: 8 halfwords (GBATEK: "Game Pak Prefetch").
-const PREFETCH_CAPACITY: u32 = 8;
+/// Capacity of the cartridge prefetch buffer in bytes: 8 halfwords (GBATEK: "Game Pak Prefetch").
+const PREFETCH_CAPACITY: u32 = 16;
 
 #[derive(Default, Clone, Copy)]
 struct Timer {
@@ -84,21 +84,21 @@ pub struct SysBus {
     bios_latch: u32,
     /// Whether the last opcode fetch was from the BIOS (reads of the BIOS are then allowed).
     pc_in_bios: bool,
+    /// Whether the last opcode fetch was from ROM. Not part of the save state: the next fetch sets it.
+    pc_in_rom: bool,
     /// Set on entering VBlank: the "frame ready" signal.
     pub frame_ready: bool,
 
-    /// How long (in cycles) the interrupt condition has been met and whether it held at the last check.
-    irq_age: u32,
+    /// Since when (in cycles since start) the interrupt condition has been met, and whether it is met now.
+    irq_since: u64,
     irq_raw: bool,
     /// Cost of returning from a BIOS function that put the CPU to sleep, paid after waking up.
     pub wake_cost: u32,
     /// Threshold of collected cycles after which the peripherals must be synchronised (the nearest event of
     /// the PPU, a timer or SIO). 0 = recompute at once. Not part of the save state.
     deadline: u32,
-    /// Cycle counter and its values at the last two instruction boundaries.
-    now: u64,
-    last_boundary: u64,
-    prev_boundary: u64,
+    /// Cycle counter.
+    pub now: u64,
     /// Whether the last bus access was to ROM (see `is_sequential`).
     last_was_rom: bool,
     /// Internal address counter of the cartridge (address of the last halfword transferred by DMA).
@@ -121,8 +121,6 @@ pub struct SysBus {
     dma_hold: bool,
     /// How many cycles the PPU still has to catch up relative to `now`.
     ppu_lag: u64,
-    /// Pending triggers are being handled; further ones must not start from inside it.
-    dma_draining: bool,
     /// The last fetched opcode: this is what a read from an unused address returns (open bus).
     open_bus: u32,
     /// Whether the keypad interrupt condition is met (the interrupt is raised by the rising edge).
@@ -136,12 +134,13 @@ pub struct SysBus {
     /// Our own transfer (master) started and waiting for a response.
     pub(crate) link_waiting: bool,
     pub(crate) link_tx: Option<crate::link::LinkTransfer>,
-    /// ROM prefetch buffer: whether the stream is active, the address of the next halfword for the CPU,
-    /// how many halfwords have been fetched and how many cycles collected for the next one.
+    /// ROM prefetch buffer: whether the stream is active, the address of its first opcode, how many opcodes
+    /// have been fetched, the cycles left until the next one and the size of an opcode (ARM or Thumb).
     pf_active: bool,
     pf_head: u32,
     pf_len: u32,
-    pf_acc: u32,
+    pf_left: u32,
+    pf_width: u32,
 }
 
 impl SysBus {
@@ -173,6 +172,7 @@ impl SysBus {
             next_seq: u32::MAX,
             bios_latch: 0xE129_F000, // value after system start (0xDC+8)
             pc_in_bios: false,
+            pc_in_rom: false,
             frame_ready: false,
             open_bus: 0,
             in_dma: false,
@@ -183,17 +183,14 @@ impl SysBus {
             dma_due: 0,
             dma_pending: 0,
             dma_sound_pending: [false; 2],
-            dma_draining: false,
             dma_busy_until: [0; 4],
             ppu_lag: 0,
             dma_hold: false,
-            irq_age: 0,
+            irq_since: 0,
             irq_raw: false,
             now: 0,
             wake_cost: 0,
             deadline: 0,
-            last_boundary: 0,
-            prev_boundary: 0,
             key_irq: false,
             sio_countdown: 0,
             link_on: false,
@@ -203,7 +200,8 @@ impl SysBus {
             pf_active: false,
             pf_head: 0,
             pf_len: 0,
-            pf_acc: 0,
+            pf_left: 0,
+            pf_width: 2,
         };
         // Register state after the BIOS: BG2/BG3 affine matrices = identity, SOUNDBIAS = 0x200.
         for reg in [0x20, 0x26, 0x30, 0x36] {
@@ -236,7 +234,7 @@ impl SysBus {
                 self.keys & mask != 0
             };
         if hit && !self.key_irq {
-            self.if_ |= IRQ_KEYPAD;
+            self.raise_irq(IRQ_KEYPAD);
         }
         self.key_irq = hit;
     }
@@ -244,7 +242,15 @@ impl SysBus {
     // ---- interrupts ----------------------------------------------------------------
 
     pub fn raise_irq(&mut self, bit: u16) {
+        self.raise_irq_at(bit, self.now + self.cycles as u64);
+    }
+
+    /// Raises an interrupt at the moment `at`, which may lie inside the instruction that has just been executed:
+    /// the CPU then sees it that much earlier.
+    fn raise_irq_at(&mut self, bit: u16, at: u64) {
         self.if_ |= bit;
+        // Reads and writes of I/O see the peripherals a cycle apart (see `sync_before_io`), hence the 1.
+        self.irq_inputs_changed(at + 1);
     }
 
     /// Whether any enabled interrupt is raised (wakes from Halt regardless of IME).
@@ -331,27 +337,19 @@ impl SysBus {
         n.max(1)
     }
 
-    /// Called after every CPU instruction (after `sync`).
-    pub fn mark_boundary(&mut self) {
-        self.prev_boundary = self.last_boundary;
-        // Cycles collected but not yet processed belong to the current moment too.
-        self.last_boundary = self.now + self.cycles as u64;
-    }
-
     /// How many more cycles pass before a raised interrupt becomes visible to the CPU.
     pub fn cycles_until_irq_visible(&self) -> u32 {
         if !(self.ime && self.ie & self.if_ != 0) {
             return 0;
         }
-        let last_len = (self.last_boundary - self.prev_boundary).min(u32::MAX as u64) as u32;
-        (IRQ_DELAY + last_len).saturating_sub(self.irq_age)
+        let visible = self.irq_since + u64::from(IRQ_DELAY);
+        visible.saturating_sub(self.now + self.cycles as u64) as u32
     }
 
-    /// After sleeping in Halt there is no "previous instruction": the interrupt that woke the CPU
-    /// is visible right after the standard delay, not only after the length of the sleep.
-    pub fn mark_idle_boundary(&mut self) {
-        self.prev_boundary = self.now + self.cycles as u64;
-        self.last_boundary = self.now + self.cycles as u64;
+    /// Time in which the CPU does not touch the bus at all; the cartridge prefetcher keeps working.
+    pub fn sleep(&mut self, cycles: u32) {
+        self.cycles += cycles;
+        self.prefetch_advance(cycles);
     }
 
     fn advance(&mut self, cycles: u32) {
@@ -360,27 +358,14 @@ impl SysBus {
         self.advance_timers(cycles);
         self.advance_sio(cycles);
         self.apu.advance(cycles, &self.io);
-        self.age_irq(cycles);
     }
 
-    /// Tracks for how long the interrupt condition has been met (the signal reaches the CPU with a delay).
-    fn age_irq(&mut self, cycles: u32) {
+    /// Called after a change of IE/IF/IME at the moment `at`: a newly met condition needs `IRQ_DELAY` cycles to
+    /// reach the CPU, no matter whether the hardware or a write met it.
+    fn irq_inputs_changed(&mut self, at: u64) {
         let raw = self.ime && self.ie & self.if_ != 0;
-        self.irq_age = if raw && self.irq_raw {
-            self.irq_age.saturating_add(cycles)
-        } else {
-            0
-        };
-        self.irq_raw = raw;
-    }
-
-    /// Called after a change of IE/IF/IME: a newly met condition starts counting from zero.
-    fn irq_inputs_changed(&mut self) {
-        let raw = self.ime && self.ie & self.if_ != 0;
-        if !(raw && self.irq_raw) {
-            // A condition met by a CPU write (IE/IF/IME) does not go through the synchroniser
-            // that delays signals from the hardware (nba hw-test: irq-delay).
-            self.irq_age = if raw { IRQ_DELAY } else { 0 };
+        if raw && !self.irq_raw {
+            self.irq_since = at;
         }
         self.irq_raw = raw;
     }
@@ -477,6 +462,7 @@ impl SysBus {
             self.sio_countdown -= cycles;
             return;
         }
+        let at = self.now - u64::from(cycles - self.sio_countdown);
         self.sio_countdown = 0;
         let cnt = self.io16(0x128);
         match (cnt >> 12) & 3 {
@@ -492,7 +478,7 @@ impl SysBus {
         }
         self.io[0x128] &= !0x80;
         if cnt & 0x4000 != 0 {
-            self.if_ |= IRQ_SERIAL;
+            self.raise_irq_at(IRQ_SERIAL, at);
         }
     }
 
@@ -543,7 +529,7 @@ impl SysBus {
             self.dma_trigger(2);
         }
         if self.io[4] & 0x10 != 0 {
-            self.if_ |= IRQ_HBLANK;
+            self.raise_irq_at(IRQ_HBLANK, self.now - self.ppu_lag);
         }
     }
 
@@ -559,7 +545,7 @@ impl SysBus {
             160 => {
                 self.frame_ready = true;
                 if self.io[4] & 0x08 != 0 {
-                    self.if_ |= IRQ_VBLANK;
+                    self.raise_irq_at(IRQ_VBLANK, self.now - self.ppu_lag);
                 }
                 self.dma_trigger(1);
             }
@@ -567,7 +553,7 @@ impl SysBus {
             _ => {}
         }
         if self.ppu.vcount == self.io[5] as u16 && self.io[4] & 0x20 != 0 {
-            self.if_ |= IRQ_VCOUNT;
+            self.raise_irq_at(IRQ_VCOUNT, self.now - self.ppu_lag);
         }
     }
 
@@ -610,12 +596,14 @@ impl SysBus {
             let ticks = t.acc >> shift;
             t.acc &= (1 << shift) - 1;
             if ticks > 0 {
-                self.timer_tick(i, ticks);
+                let since_tick = u64::from(t.acc);
+                self.timer_tick(i, ticks, shift, self.now - since_tick);
             }
         }
     }
 
-    fn timer_tick(&mut self, i: usize, ticks: u32) {
+    /// Counts `ticks`, the last of which fell at the moment `at`; they are `1 << shift` cycles apart.
+    fn timer_tick(&mut self, i: usize, ticks: u32, shift: u32, at: u64) {
         let reload = self.timer_reload(i) as u32;
         let total = self.timers[i].counter as u32 + ticks;
         if total <= 0xFFFF {
@@ -626,19 +614,22 @@ impl SysBus {
         let over = total - 0x1_0000;
         let overflows = 1 + over / period;
         self.timers[i].counter = (reload + over % period) as u16;
-        self.timer_overflow(i, overflows);
+        // The moment of the last overflow, and for the first one of a batch the periods before it.
+        let last = at - (u64::from(over % period) << shift);
+        let first = last.saturating_sub((u64::from(overflows - 1) * u64::from(period)) << shift);
+        self.timer_overflow(i, overflows, first, last);
     }
 
-    fn timer_overflow(&mut self, i: usize, n: u32) {
+    fn timer_overflow(&mut self, i: usize, n: u32, first: u64, last: u64) {
         if self.timer_control(i) & 0x40 != 0 {
-            self.if_ |= IRQ_TIMER0 << i;
+            self.raise_irq_at(IRQ_TIMER0 << i, first);
         }
         if i < 2 {
             for _ in 0..n.min(64) {
                 let need = self.apu.on_timer_overflow(i, &self.io);
                 for (f, &want) in need.iter().enumerate() {
                     if want {
-                        self.dma_sound_request(f);
+                        self.dma_sound_request(f, last);
                     }
                 }
             }
@@ -647,7 +638,8 @@ impl SysBus {
             let next = i + 1;
             let ctl = self.timer_control(next);
             if ctl & 0x84 == 0x84 {
-                self.timer_tick(next, n);
+                // Several overflows at once only come from periods of a few cycles, so their spacing is ignored.
+                self.timer_tick(next, n, 0, last);
             }
         }
     }
@@ -705,14 +697,27 @@ impl SysBus {
         if (ctl >> 12) & 3 == 0 {
             // DMA starts only 2 cycles after the write; until then the bus belongs to the CPU
             // (mGBA suite: in code from IWRAM the next instruction still gets executed).
-            self.dma_armed |= 1 << ch;
-            self.dma_due = self.now + self.cycles as u64 + DMA_START_DELAY;
+            self.arm_dma(ch, self.now + self.cycles as u64);
         }
     }
 
+    /// The channel was triggered at the moment `at`; it takes the bus over after the start delay,
+    /// at the next access of the CPU. Until then the CPU works normally.
+    fn arm_dma(&mut self, ch: usize, at: u64) {
+        let due = at + DMA_START_DELAY;
+        if self.dma_armed == 0 || due < self.dma_due {
+            self.dma_due = due;
+        }
+        self.dma_armed |= 1 << ch;
+    }
+
     /// Called before every CPU access to the bus: a waiting DMA takes it over once the delay has passed.
+    /// An event that is due in the middle of an instruction can start one, hence the synchronisation.
     #[inline]
     fn poll_dma(&mut self) {
+        if self.cycles >= self.deadline && self.deadline != 0 && !self.in_dma {
+            self.sync();
+        }
         if self.dma_armed != 0 && !self.in_dma && self.now + self.cycles as u64 >= self.dma_due {
             self.flush_dma();
         }
@@ -726,8 +731,18 @@ impl SysBus {
         let armed = std::mem::take(&mut self.dma_armed);
         for ch in 0..4 {
             if armed >> ch & 1 != 0 && self.dma[ch].active {
-                self.run_dma(ch, false);
+                let sound = (1..=2).contains(&ch) && (self.dma_control(ch) >> 12) & 3 == 3;
+                self.run_dma(ch, sound);
             }
+        }
+    }
+
+    /// Runs the waiting channels without a CPU access: time passes until the end of the start delay.
+    pub fn sleep_until_dma(&mut self) {
+        if self.dma_armed != 0 {
+            let now = self.now + self.cycles as u64;
+            self.sleep(self.dma_due.saturating_sub(now) as u32);
+            self.flush_dma();
         }
     }
 
@@ -755,13 +770,13 @@ impl SysBus {
                 && (self.dma_control(ch) >> 12) & 3 == timing
                 && at >= self.dma_busy_until[ch]
             {
-                self.run_dma(ch, false);
+                self.arm_dma(ch, at);
             }
         }
     }
 
-    /// Data request from FIFO `fifo` (0 = A, 1 = B): runs DMA1/DMA2 in special mode.
-    fn dma_sound_request(&mut self, fifo: usize) {
+    /// Data request from FIFO `fifo` (0 = A, 1 = B) at the moment `at`: starts DMA1/DMA2 in special mode.
+    fn dma_sound_request(&mut self, fifo: usize, at: u64) {
         if self.in_dma {
             self.dma_sound_pending[fifo] = true;
             return;
@@ -772,7 +787,7 @@ impl SysBus {
                 && (self.dma_control(ch) >> 12) & 3 == 3
                 && self.dma[ch].dst == target
             {
-                self.run_dma(ch, true);
+                self.arm_dma(ch, at);
             }
         }
     }
@@ -780,33 +795,17 @@ impl SysBus {
     /// Runs the channels whose trigger came during another transfer (`finished`).
     fn run_pending_dma(&mut self, finished: usize) {
         let pending = std::mem::take(&mut self.dma_pending);
-        if self.dma_draining {
-            // A transfer longer than a line gets a new trigger before it finishes; called right
-            // from inside itself it would overflow the stack. Pending channels therefore wait until
-            // the next CPU access, and the one that has just finished waits for the next event.
-            for ch in (0..4).filter(|&ch| ch != finished) {
-                let timing = (self.dma_control(ch) >> 12) & 3;
-                if self.dma[ch].active && pending >> timing & 1 != 0 {
-                    self.dma_armed |= 1 << ch;
-                    self.dma_due = self.now + self.cycles as u64 + 1;
-                }
-            }
-            // FIFO sound will ask for data again by itself.
-            self.dma_sound_pending = [false; 2];
-            return;
-        }
-        self.dma_draining = true;
-        for timing in 1..=2u16 {
-            if pending >> timing & 1 != 0 {
-                self.dma_trigger(timing);
+        let sound = std::mem::take(&mut self.dma_sound_pending);
+        let now = self.now + self.cycles as u64;
+        for ch in (0..4).filter(|&ch| ch != finished) {
+            let timing = (self.dma_control(ch) >> 12) & 3;
+            if self.dma[ch].active && matches!(timing, 1 | 2) && pending >> timing & 1 != 0 {
+                self.arm_dma(ch, now - DMA_START_DELAY); // the delay passed during the other transfer
             }
         }
-        for fifo in 0..2 {
-            if std::mem::take(&mut self.dma_sound_pending[fifo]) {
-                self.dma_sound_request(fifo);
-            }
+        for fifo in (0..2).filter(|&f| sound[f]) {
+            self.dma_sound_request(fifo, now - DMA_START_DELAY);
         }
-        self.dma_draining = false;
     }
 
     /// Source read by DMA. Addresses below 0x02000000 (BIOS) are unreadable for DMA:
@@ -878,10 +877,9 @@ impl SysBus {
             self.cart.eeprom_dma_hint(count);
         }
         // One internal cycle before the first read and one after the last write (GBATEK:
-        // 2I). Transfers triggered by the PPU/APU add 2 more cycles of start delay here,
-        // which for an immediate transfer have already passed in `poll_dma`.
-        let immediate = !sound && (ctl >> 12) & 3 == 0;
-        self.cycles += if immediate { 1 } else { 3 };
+        // 2I). The start delay has already passed in `poll_dma`.
+        self.cycles += 1;
+        self.prefetch_advance(1);
 
         let step = |addr: u32, mode: u16| match mode {
             1 => addr.wrapping_sub(size),
@@ -945,11 +943,12 @@ impl SysBus {
         }
         self.in_dma = false;
         self.cycles += 1;
+        self.prefetch_advance(1);
         self.dma_busy_until[ch] = began_on_screen + (self.now + self.cycles as u64 - began);
         self.run_pending_dma(ch);
 
         if ctl & 0x4000 != 0 {
-            self.if_ |= IRQ_DMA0 << ch;
+            self.raise_irq(IRQ_DMA0 << ch);
         }
         let timing = (ctl >> 12) & 3;
         if ctl & 0x200 != 0 && timing != 0 {
@@ -1135,11 +1134,11 @@ impl SysBus {
             0x200 | 0x201 => {
                 let sh = (off & 1) * 8;
                 self.ie = (self.ie & !(0xFF << sh)) | (v as u16) << sh;
-                self.irq_inputs_changed();
+                self.irq_inputs_changed(self.now + self.cycles as u64);
             }
             0x202 | 0x203 => {
                 self.if_ &= !((v as u16) << ((off & 1) * 8));
-                self.irq_inputs_changed();
+                self.irq_inputs_changed(self.now + self.cycles as u64);
             }
             0x204 => self.waitcnt = (self.waitcnt & 0xFF00) | v as u16,
             0x205 => {
@@ -1150,7 +1149,7 @@ impl SysBus {
             }
             0x208 => {
                 self.ime = v & 1 != 0;
-                self.irq_inputs_changed();
+                self.irq_inputs_changed(self.now + self.cycles as u64);
             }
             // POSTFLG: the BIOS sets bit 0 after booting; writing zeros does not clear it (nba hw-test: haltcnt).
             0x300 => self.io[0x300] |= v & 1,
@@ -1243,66 +1242,86 @@ impl SysBus {
             8..=0xD => {
                 // A data access to ROM breaks the prefetch stream (code fetched from the buffer
                 // takes another path: `fetch_cost`).
-                self.pf_active = false;
+                let penalty = self.stop_prefetch();
                 let (nonseq, seq_cost) = self.rom_timing(addr);
                 let first = if seq { seq_cost } else { nonseq };
-                return if wide { first + seq_cost } else { first };
+                return penalty + if wide { first + seq_cost } else { first };
             }
-            0xE | 0xF => 1 + [4, 3, 2, 8][(self.waitcnt & 3) as usize],
+            0xE | 0xF => self.stop_prefetch() + 1 + [4, 3, 2, 8][(self.waitcnt & 3) as usize],
             _ => 1,
         };
         self.prefetch_advance(cost);
         cost
     }
 
-    /// The prefetcher fetches consecutive ROM halfwords when the bus is free (the CPU executes
-    /// instructions from RAM or computes internally); each takes as long as a sequential access.
-    fn prefetch_advance(&mut self, cycles: u32) {
-        if !self.pf_active {
-            return;
-        }
-        let seq_cost = self.rom_timing(self.pf_head).1;
-        self.pf_acc += cycles;
-        while self.pf_acc >= seq_cost && self.pf_len < PREFETCH_CAPACITY {
-            self.pf_acc -= seq_cost;
-            self.pf_len += 1;
-        }
-        if self.pf_len >= PREFETCH_CAPACITY {
-            self.pf_acc = 0; // buffer full: the prefetcher waits
-        }
+    /// Duration of a sequential fetch of one opcode by the prefetcher.
+    fn prefetch_duty(&self) -> u32 {
+        self.rom_timing(self.pf_head).1 * (self.pf_width / 2)
     }
 
-    /// Cost of fetching an opcode from ROM with the prefetch buffer enabled (WAITCNT bit 14).
-    /// A hit costs 1 cycle per halfword; a miss (a jump) starts the stream anew.
-    fn fetch_cost(&mut self, addr: u32, size: u32) -> u32 {
-        let (nonseq, seq_cost) = self.rom_timing(addr);
-        let cost;
-        if self.pf_active && addr == self.pf_head {
-            let mut total = 0;
-            for _ in 0..size / 2 {
-                if self.pf_len > 0 {
-                    self.pf_len -= 1;
-                    self.pf_head += 2;
-                    total += 1;
-                    self.prefetch_advance(1);
-                } else {
-                    // Buffer empty: we wait for the fetch in progress to finish.
-                    total += seq_cost - self.pf_acc.min(seq_cost - 1);
-                    self.pf_acc = 0;
-                    self.pf_head += 2;
-                }
-            }
-            cost = total;
+    /// The prefetcher fetches consecutive opcodes when the bus is free (the CPU executes
+    /// instructions from RAM or computes internally); each takes as long as a sequential access.
+    #[inline]
+    fn prefetch_advance(&mut self, cycles: u32) {
+        if !self.pf_active || self.pf_full() {
+            return;
+        }
+        if cycles < self.pf_left {
+            self.pf_left -= cycles;
+            return;
+        }
+        self.pf_len += 1;
+        let over = cycles - self.pf_left;
+        let duty = self.prefetch_duty();
+        let room = PREFETCH_CAPACITY / self.pf_width - self.pf_len;
+        let more = if over < duty { 0 } else { over / duty };
+        self.pf_len += more.min(room);
+        // Once the buffer is full, the next fetch waits at its beginning.
+        self.pf_left = if more < room {
+            duty - (over - more * duty)
         } else {
+            duty
+        };
+    }
+
+    /// Takes the cartridge bus away from the prefetcher. If it is just finishing a halfword while the CPU runs
+    /// code from ROM, the access has to wait one more cycle. This behaviour and the three cases in
+    /// `fetch_cost` follow [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance) (GPL-3.0-or-later).
+    fn stop_prefetch(&mut self) -> u32 {
+        if !std::mem::take(&mut self.pf_active) || !self.pc_in_rom || self.pf_full() {
+            return 0;
+        }
+        let half = self.prefetch_duty() / 2 + 1;
+        u32::from(self.pf_left == 1 || (self.pf_width == 4 && self.pf_left == half))
+    }
+
+    fn pf_full(&self) -> bool {
+        self.pf_len * self.pf_width >= PREFETCH_CAPACITY
+    }
+
+    /// Cost of fetching an opcode from ROM with the prefetch buffer enabled (WAITCNT bit 14): a cycle if it is in
+    /// the buffer, the rest of its fetch if that is under way, and otherwise an ordinary access that starts
+    /// the stream anew.
+    fn fetch_cost(&mut self, addr: u32, size: u32) -> u32 {
+        let cost = if self.pf_active && size == self.pf_width && addr == self.pf_head {
+            let cost = if self.pf_len > 0 { 1 } else { self.pf_left };
+            self.prefetch_advance(cost);
+            self.pf_len -= 1;
+            self.pf_head += size;
+            cost
+        } else {
+            let penalty = self.stop_prefetch();
+            let (nonseq, seq_cost) = self.rom_timing(addr);
             // A code fetch after a data access in another area is still sequential if the address is continuous.
             let seq = addr == self.next_seq && !(addr & 0x1_FFFF == 0 && self.last_was_rom);
             let first = if seq { seq_cost } else { nonseq };
-            cost = if size == 4 { first + seq_cost } else { first };
             self.pf_active = true;
             self.pf_head = addr.wrapping_add(size);
+            self.pf_width = size;
             self.pf_len = 0;
-            self.pf_acc = 0;
-        }
+            self.pf_left = self.prefetch_duty();
+            penalty + if size == 4 { first + seq_cost } else { first }
+        };
         self.next_seq = addr.wrapping_add(size);
         self.last_was_rom = true;
         cost
@@ -1585,7 +1604,8 @@ impl Bus for SysBus {
     fn fetch16(&mut self, addr: u32) -> u16 {
         self.poll_dma();
         self.pc_in_bios = addr < 0x4000;
-        let v = if self.waitcnt & 0x4000 != 0 && (8..=0xD).contains(&(addr >> 24)) {
+        let from_rom = (8..=0xD).contains(&(addr >> 24));
+        let v = if self.waitcnt & 0x4000 != 0 && from_rom {
             self.cycles += self.fetch_cost(addr, 2);
             self.read16_raw(addr)
         } else {
@@ -1594,6 +1614,7 @@ impl Bus for SysBus {
             self.code_fetch = false;
             v
         };
+        self.pc_in_rom = from_rom;
         self.open_bus = v as u32 | (v as u32) << 16;
         if self.pc_in_bios {
             self.bios_latch = self.open_bus;
@@ -1604,7 +1625,8 @@ impl Bus for SysBus {
     fn fetch32(&mut self, addr: u32) -> u32 {
         self.poll_dma();
         self.pc_in_bios = addr < 0x4000;
-        let v = if self.waitcnt & 0x4000 != 0 && (8..=0xD).contains(&(addr >> 24)) {
+        let from_rom = (8..=0xD).contains(&(addr >> 24));
+        let v = if self.waitcnt & 0x4000 != 0 && from_rom {
             self.cycles += self.fetch_cost(addr, 4);
             self.read32_raw(addr)
         } else {
@@ -1613,6 +1635,7 @@ impl Bus for SysBus {
             self.code_fetch = false;
             v
         };
+        self.pc_in_rom = from_rom;
         self.open_bus = v;
         if self.pc_in_bios {
             self.bios_latch = v;
@@ -1640,7 +1663,9 @@ impl Bus for SysBus {
         if self.dma_armed != 0 && !self.in_dma {
             let now = self.now + self.cycles as u64;
             if now + u64::from(cycles) > self.dma_due {
-                self.cycles += self.dma_due.saturating_sub(now) as u32;
+                let before = self.dma_due.saturating_sub(now) as u32;
+                self.cycles += before;
+                self.prefetch_advance(before);
                 self.flush_dma();
                 return;
             }
@@ -1655,8 +1680,8 @@ impl Bus for SysBus {
     }
 
     fn irq_pending(&self) -> bool {
-        let last_len = (self.last_boundary - self.prev_boundary).min(u32::MAX as u64) as u32;
-        self.ime && self.ie & self.if_ != 0 && self.irq_age >= IRQ_DELAY + last_len
+        let now = self.now + self.cycles as u64;
+        self.ime && self.ie & self.if_ != 0 && now >= self.irq_since + u64::from(IRQ_DELAY)
     }
 }
 
@@ -1694,19 +1719,23 @@ impl Snapshot for SysBus {
         w.u32(self.open_bus);
         w.bool(self.last_was_rom);
         w.u32(self.rom_latch);
-        // Former DMA "credit" fields; they stay in the format so that old states can still be loaded.
+        // Two former DMA fields, which stay in the format so that old states can still be loaded; the first now
+        // holds the cycle counter.
         // There is no waiting DMA here: `run_frame` finishes it before the state is saved.
-        w.u32(0);
+        w.u32(self.now as u32);
         w.bool(false);
         w.bool(self.key_irq);
         w.u32(self.sio_countdown);
         w.u32(self.wake_cost);
-        w.u32(self.irq_age);
+        // The moment may lie a cycle ahead (see `raise_irq_at`), so the age is stored one larger.
+        let age = (self.now + 1).saturating_sub(self.irq_since).min(0xFFFF) as u32;
+        w.u32(if self.irq_raw { age } else { 0 });
         w.bool(self.irq_raw);
         w.bool(self.pf_active);
-        w.u32(self.pf_head);
-        w.u32(self.pf_len);
-        w.u32(self.pf_acc);
+        let stream = [self.pf_head, self.pf_len | self.pf_width << 8, self.pf_left];
+        for v in if self.pf_active { stream } else { [0; 3] } {
+            w.u32(v);
+        }
         self.ppu.save(w);
         self.apu.save(w);
         self.cart.save(w);
@@ -1745,17 +1774,27 @@ impl Snapshot for SysBus {
         self.open_bus = r.u32();
         self.last_was_rom = r.bool();
         self.rom_latch = r.u32();
-        let _ = (r.u32(), r.bool()); // former DMA "credit" fields
+        // The prescalers of the timers depend on the cycle counter. Its upper part only has to leave room for
+        // moments that lie before the saved one.
+        self.now = (1 << 32) | u64::from(r.u32());
+        let _ = r.bool(); // former DMA field
         self.dma_armed = 0;
         self.key_irq = r.bool();
         self.sio_countdown = r.u32();
         self.wake_cost = r.u32();
-        self.irq_age = r.u32();
+        self.irq_since = self.now + 1 - u64::from(r.u32().min(0xFFFF));
         self.irq_raw = r.bool();
         self.pf_active = r.bool();
         self.pf_head = r.u32();
-        self.pf_len = r.u32().min(PREFETCH_CAPACITY);
-        self.pf_acc = r.u32();
+        let (len, left) = (r.u32(), r.u32());
+        self.pf_width = len >> 8;
+        // States saved before the size of an opcode was known start with an empty buffer.
+        self.pf_active &= matches!(self.pf_width, 2 | 4);
+        if !self.pf_active {
+            self.pf_width = 2;
+        }
+        self.pf_len = (len & 0xFF).min(PREFETCH_CAPACITY / self.pf_width);
+        self.pf_left = left.min(32);
         self.dma_busy_until = [0; 4]; // time may have gone back (rewinding)
         self.ppu.load(r);
         self.apu.load(r);
@@ -1821,32 +1860,35 @@ mod tests {
         b.raise_irq(IRQ_VBLANK);
         b.write16(0x0400_0200, IRQ_VBLANK);
         assert!(!b.irq_pending());
-        // STR that enables IME: the instruction after it still gets executed.
-        b.mark_boundary();
-        b.advance(1);
+        // STR that enables IME: the CPU sees the interrupt 3 cycles after the write.
         b.write16(0x0400_0208, 1);
-        b.mark_boundary();
-        assert!(!b.irq_pending());
-        b.advance(1);
-        b.mark_boundary();
+        for cycle in 0..3 {
+            assert!(!b.irq_pending(), "too early (cycle {cycle})");
+            b.idle(1);
+        }
         assert!(b.irq_pending());
     }
 
     #[test]
-    fn hardware_interrupts_reach_the_cpu_later_than_enabled_ones() {
+    fn hardware_interrupts_count_from_the_moment_they_are_raised() {
+        // A timer that overflows after 10 cycles, in the middle of a long instruction.
         let mut b = bus();
-        b.write16(0x0400_0200, IRQ_VBLANK);
+        b.write16(0x0400_0200, IRQ_TIMER0);
         b.write16(0x0400_0208, 1);
-        b.mark_boundary();
-        b.raise_irq(IRQ_VBLANK); // raised by the hardware during an instruction
-        for cycle in 0..4 {
-            b.advance(1);
-            b.mark_boundary();
-            assert!(!b.irq_pending(), "too early (cycle {cycle})");
+        b.sync();
+        b.write32(0x0400_0100, 0x00C0_FFF6);
+        let start = b.now + b.cycles as u64 + 1; // the first tick comes a cycle after the write
+        b.idle(12);
+        b.sync();
+        assert!(b.if_ & IRQ_TIMER0 != 0 && !b.irq_pending());
+        while !b.irq_pending() {
+            b.idle(1);
+            assert!(b.cycles < 10);
         }
-        b.advance(1);
-        b.mark_boundary();
-        assert!(b.irq_pending());
+        assert_eq!(
+            b.now + b.cycles as u64 - start,
+            10 + 1 + u64::from(IRQ_DELAY)
+        );
     }
 
     #[test]
@@ -2072,6 +2114,34 @@ mod tests {
         b.cycles = 0;
         b.fetch16(0x0800_1000);
         assert_eq!(b.cycles, 5);
+    }
+
+    #[test]
+    fn prefetch_buffer_holds_whole_arm_opcodes() {
+        let mut b = bus();
+        b.write16(0x0400_0204, 0x4000);
+        b.fetch32(0x0800_0000);
+        b.idle(15); // two opcodes of 6 cycles and half of the third
+        b.cycles = 0;
+        b.fetch32(0x0800_0004);
+        b.fetch32(0x0800_0008);
+        assert_eq!(b.cycles, 2, "a hit costs one cycle for the whole opcode");
+        b.cycles = 0;
+        b.fetch32(0x0800_000C);
+        assert_eq!(b.cycles, 1, "the rest of a fetch under way");
+    }
+
+    #[test]
+    fn data_access_waits_for_a_halfword_that_is_just_finishing() {
+        for (elapsed, cost) in [(1, 5), (2, 6), (3, 5)] {
+            let mut b = bus();
+            b.write16(0x0400_0204, 0x4000);
+            b.fetch16(0x0800_0000);
+            b.idle(elapsed);
+            b.cycles = 0;
+            b.read16(0x0800_0100);
+            assert_eq!(b.cycles, cost, "{elapsed} cycles into the fetch");
+        }
     }
 
     #[test]

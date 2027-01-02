@@ -24,7 +24,7 @@ pub mod key {
 
 /// Number of CPU cycles per frame (228 lines × 1232 cycles).
 pub const CYCLES_PER_FRAME: u32 = 228 * 1232;
-/// Zegar CPU w Hz.
+/// CPU clock in Hz.
 pub const CPU_HZ: u32 = 16_777_216;
 
 /// View of video memory and I/O registers (read-only).
@@ -71,27 +71,26 @@ impl Gba {
     /// Executes one CPU instruction (or a sleep step) and synchronises the peripherals.
     pub fn step(&mut self) {
         if self.bus.halted {
-            self.bus.flush_dma(); // a sleeping CPU will not touch the bus, which would start it
+            self.bus.sleep_until_dma(); // a sleeping CPU will not touch the bus, which would start it
             self.bus.sync(); // sleep is counted from the current state of the peripherals
             if self.bus.wake_pending() {
                 self.bus.halted = false;
-                self.bus.cycles += std::mem::take(&mut self.bus.wake_cost);
                 // The interrupt that woke the CPU is taken after the standard delay; in that time
                 // the CPU cannot execute another instruction (e.g. SWI IntrWait again).
                 if !self.cpu.regs.cpsr().irq_disabled() {
-                    self.bus.cycles += self.bus.cycles_until_irq_visible();
+                    self.bus.sleep(self.bus.cycles_until_irq_visible());
                 }
+                let cost = std::mem::take(&mut self.bus.wake_cost);
+                self.bus.sleep(cost);
                 self.bus.sync();
             } else {
-                self.bus.cycles += self.bus.cycles_until_event();
+                self.bus.sleep(self.bus.cycles_until_event());
                 self.bus.sync();
-                self.bus.mark_idle_boundary();
                 return;
             }
         }
         self.cpu.step(&mut self.bus);
         self.bus.sync_if_due();
-        self.bus.mark_boundary();
     }
 
     /// Emulates until the end of the current frame (entry into VBlank).
@@ -101,7 +100,14 @@ impl Gba {
         while !self.bus.frame_ready {
             self.step();
         }
-        self.bus.flush_dma(); // nothing is pending between frames (save states do not store it)
+        // Nothing may be pending between frames (save states do not store it).
+        for _ in 0..8 {
+            if self.bus.dma_armed == 0 {
+                break;
+            }
+            self.step();
+        }
+        self.bus.sleep_until_dma();
     }
 
     /// Sets the cheat codes (an empty list turns them off).

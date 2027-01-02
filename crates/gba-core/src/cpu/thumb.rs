@@ -360,7 +360,6 @@ impl Cpu {
 
         if load {
             let mut addr = sp;
-            bus.idle(1);
             for r in 0..8usize {
                 if list & (1 << r) != 0 {
                     let v = bus.read32(addr);
@@ -369,8 +368,9 @@ impl Cpu {
                 }
             }
             self.regs.set(SP, sp.wrapping_add(count * 4));
-            if extra {
-                let v = bus.read32(addr);
+            let target = extra.then(|| bus.read32(addr));
+            bus.idle(1); // follows the last transfer
+            if let Some(v) = target {
                 self.write_pc(bus, v & !1);
             }
         } else {
@@ -401,10 +401,10 @@ impl Cpu {
         let mut addr = base & !3;
 
         if load {
-            bus.idle(1);
             self.regs.set(rb, new_base); // the loaded Rb will overwrite this below
             if empty {
                 let v = bus.read32(addr);
+                bus.idle(1);
                 self.write_pc(bus, v & !1);
                 return;
             }
@@ -415,6 +415,7 @@ impl Cpu {
                     addr = addr.wrapping_add(4);
                 }
             }
+            bus.idle(1); // follows the last transfer
         } else {
             if empty {
                 // STMIA with an empty list stores PC + 2 (A+6)... in practice A+6 in Thumb.

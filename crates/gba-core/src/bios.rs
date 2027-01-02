@@ -52,12 +52,14 @@ pub fn stub_bios() -> Vec<u8> {
 /// depends on where that code lies (usually 5 cycles for a call from ROM).
 const SWI_ENTRY_CYCLES: u32 = 58;
 const SWI_EXIT_CYCLES: u32 = 46;
+/// The return from `CpuFastSet`, which has less to clean up (mGBA suite: timing, CpuSet).
+const FAST_SET_EXIT_CYCLES: u32 = 32;
 /// `Halt`/`Stop` is a single write and `bx lr`, so the return after waking up is shorter than after
 /// functions with loops (mGBA suite: SIO timing).
-const HALT_EXIT_CYCLES: u32 = 27;
+const HALT_EXIT_CYCLES: u32 = 26;
 /// Return from `IntrWait`, calibrated by how soon the game goes on after waking up
 /// (mGBA suite: timers with a prescaler then start in the same phase as on hardware).
-const INTR_WAIT_EXIT_CYCLES: u32 = 40;
+const INTR_WAIT_EXIT_CYCLES: u32 = 39;
 
 /// Fixed part of the cost of the maths functions (entry and exit together); the rest depends on the
 /// arguments (mGBA suite: timing, BIOS Division/Sqrt/ArcTan). Without reading the function number,
@@ -161,6 +163,7 @@ pub fn hle_swi<B: Bus>(cpu: &mut Cpu, bus: &mut B, num: u8) {
     if !(intr && cpu.swi_retry) {
         bus.bios_exit_cost(match num {
             0x02 | 0x03 => HALT_EXIT_CYCLES,
+            0x0C => FAST_SET_EXIT_CYCLES,
             0x04 | 0x05 => INTR_WAIT_EXIT_CYCLES,
             _ if math.is_some() => 0, // charged in full on entry
             _ => SWI_EXIT_CYCLES,
@@ -456,14 +459,20 @@ fn cpu_fast_set<B: Bus>(cpu: &mut Cpu, bus: &mut B) {
     if source_rejected(src, count.wrapping_mul(4)) {
         return;
     }
-    let fill_val = if fill { bus.read32(src) } else { 0 };
-    for _ in 0..count {
-        let v = if fill { fill_val } else { bus.read32(src) };
-        bus.write32(dst, v);
+    let mut block = [if fill { bus.read32(src) } else { 0 }; 8];
+    for _ in 0..count / 8 {
+        // `cmp`, `ldmia` with its internal cycle, `stmia` and `blt`, executed from the BIOS.
+        bus.idle(if fill { 5 } else { 7 });
         if !fill {
-            src = src.wrapping_add(4);
+            for word in &mut block {
+                *word = bus.read32(src);
+                src = src.wrapping_add(4);
+            }
         }
-        dst = dst.wrapping_add(4);
+        for &word in &block {
+            bus.write32(dst, word);
+            dst = dst.wrapping_add(4);
+        }
     }
 }
 

@@ -453,13 +453,16 @@ impl Cpu {
             if writeback {
                 self.regs.set(rn, new_base); // the loaded Rn will overwrite this later
             }
-            bus.idle(1);
             for r in 0..16usize {
                 if list & (1 << r) == 0 {
                     continue;
                 }
                 let value = bus.read32(addr);
                 addr = addr.wrapping_add(4);
+                // The internal cycle follows the last transfer.
+                if list >> (r + 1) == 0 {
+                    bus.idle(1);
+                }
                 if r == PC {
                     if s_bit {
                         self.regs.restore_cpsr_from_spsr();

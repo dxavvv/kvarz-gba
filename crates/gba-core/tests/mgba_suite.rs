@@ -13,8 +13,8 @@ use gba_core::gba::key;
 const SECTIONS: [(&str, u32); 13] = [
     ("Memory", 1552),
     ("I/O read", 130),
-    ("Timing", 1824),
-    ("Timer count-up", 822),
+    ("Timing", 2020),
+    ("Timer count-up", 936),
     ("Timer IRQ", 90),
     ("Shifter", 140),
     ("Carry", 93),
@@ -23,6 +23,7 @@ const SECTIONS: [(&str, u32); 13] = [
     ("DMA", 1244),
     ("SIO register R/W", 90),
     ("SIO timing", 8),
+    // The other 5 depend on how the suite was compiled (docs/ARCHITECTURE.md, "Tests").
     ("Misc. edge case", 7),
 ];
 
@@ -97,5 +98,5 @@ fn mgba_suite_scores_do_not_regress() {
         }
     }
     println!("{:18} {passed_sum:5}/{total_sum}", "total");
-    assert!(failed.is_empty(), "regresje: {failed:?}");
+    assert!(failed.is_empty(), "regressions: {failed:?}");
 }

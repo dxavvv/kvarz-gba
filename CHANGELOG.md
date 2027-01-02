@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+* Accuracy, measured with the mGBA test suite (6687 → 6997 of 7002 checks): the cartridge prefetch buffer works as on hardware, interrupts are timed from the exact moment they are raised, a DMA started by H-blank, V-blank or sound no longer stops the CPU before the transfer begins, and `CpuFastSet`, `Halt` and `IntrWait` take as long as in the real BIOS. The remaining five checks depend on how the suite was compiled (see `docs/ARCHITECTURE.md`).
+
 ## 0.2.2
 
 * Gamepad shortcuts: `R2` holds turbo and `L2` rewinds out of the box; save / load state, pause, turbo toggle and screenshot can be assigned in *Help → Controls*.

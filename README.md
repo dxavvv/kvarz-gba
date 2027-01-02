@@ -180,7 +180,7 @@ Kvarz is tested against community suites and real-hardware measurements:
 * [jsmolka/gba-tests](https://github.com/jsmolka/gba-tests): ARM, Thumb, memory, NES-style, save (SRAM/Flash/EEPROM) and BIOS tests all report *All tests passed*.
 * [DenSinH/FuzzARM](https://github.com/DenSinH/FuzzARM): thousands of generated ARM/Thumb sequences match hardware.
 * [nba-emu/hw-test](https://github.com/nba-emu/hw-test): timers, IRQ and DMA latency, DMA latch and burst behaviour, VRAM mirrors, PPU register latching. A few of the hardest cycle-exact cases (e.g. `haltcnt` ROM timing, off by a couple of cycles) still differ.
-* [mgba-emu/suite](https://github.com/mgba-emu/suite): **6687 of 7002** checks pass. Memory, I/O reads, timer IRQs, shifter, carry, multiplication (including its carry flag), BIOS math, DMA and serial registers/timing are complete; what's left is mostly cycle counts with the cartridge prefetch buffer and in the `CpuSet` BIOS call (timing 1824/2020), cascaded timers (822/936) and a few edge cases (7/12). The visual video tests are not scored.
+* [mgba-emu/suite](https://github.com/mgba-emu/suite): **6997 of 7002** checks pass: every section is complete except the edge cases (7/12). Those five compare cycle counts of the test's own code, and the build we use (compiled with newer tools) doesn't have the instruction sequence its expected values were recorded with; [details](docs/ARCHITECTURE.md). The visual video tests are not scored.
 
 Known limitations:
 
@@ -188,7 +188,7 @@ Known limitations:
 * BIOS is HLE (a real one can be supplied). Its sound-driver SWIs (0x1A–0x1E, 0x20+) are not implemented — nearly all games ship their own driver (m4a/MP2K) and don't need them. `Div`, `Sqrt` and `ArcTan` take as long as on hardware; the cycle cost of the other calls (`CpuSet` and the decompression routines among them) is only approximate.
 * Cartridge hardware: RTC, rumble, gyro, tilt and solar sensor. Rumble and the sensors are tested against the documented protocol only, not with a real gamepad or the games. No e-Reader or other cartridge accessories.
 * Sprites are rendered from the current OAM/VRAM state (hardware fetches them a line earlier); windows are range compares rather than the hardware's state machine.
-* Translations were written without native review — corrections are welcome. Source comments are in Polish (they cite the relevant GBATEK sections).
+* Translations were written without native review — corrections are welcome. Source comments cite the relevant GBATEK sections.
 * The left stick always acts as the D-pad (it can't be rebound).
 
 More detail in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -247,7 +247,7 @@ Third-party crates ([egui](https://github.com/emilk/egui), [cpal](https://github
 
 ## Acknowledgements
 
-The community that documents this hardware: [GBATEK](https://problemkaputt.de/gbatek.htm) by Martin Korth, and the test suites by Julian Smolka (jsmolka), DenSinH and the NanoBoyAdvance team (nba-emu). Kvarz is an original implementation written from public documentation, with two exceptions, both marked in the source: the carry flag after multiplications (an algorithm by zaydlang and calc84maniac, ported from [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance)) and the timing model of the BIOS math calls (after [mGBA](https://github.com/mgba-emu/mgba), MPL-2.0).
+The community that documents this hardware: [GBATEK](https://problemkaputt.de/gbatek.htm) by Martin Korth, and the test suites by Julian Smolka (jsmolka), DenSinH and the NanoBoyAdvance team (nba-emu). Kvarz is an original implementation written from public documentation, with three exceptions, all marked in the source: the carry flag after multiplications (an algorithm by zaydlang and calc84maniac, ported from [NanoBoyAdvance](https://github.com/nba-emu/NanoBoyAdvance)), the rules by which the cartridge prefetch buffer gives up the bus (also after NanoBoyAdvance) and the timing model of the BIOS math calls (after [mGBA](https://github.com/mgba-emu/mgba), MPL-2.0).
 
 ---
 
